@@ -1,4 +1,4 @@
-<p align="center"><img src="assets/brand/logo-640.png" width="280" alt="Logo maTrUIx : un cochon à lunettes noires"></p>
+<p align="center"><img src="assets/demo/demarrage.gif" alt="Démarrage dans Rex : le logo est effacé par une pluie de caractères qui révèle l’interface, avec ses vrais avatars"></p>
 
 # maTrUIx
 
@@ -8,13 +8,11 @@ Client [Matrix](https://matrix.org) pour le terminal [Rex](https://terminaltrove
 
 > **Projet en cours de développement.** La V1 vise un seul utilisateur, dans Rex uniquement, sur un serveur Synapse avec authentification MAS (OAuth 2.0). Une vue Web, autre vue du même moteur, est prévue en V2. Tout est décrit dans le [cahier des charges](CAHIER-DES-CHARGES.md).
 
-<p align="center"><img src="assets/demo/demarrage.gif" alt="Démarrage dans Rex : le logo est effacé par une pluie de caractères qui révèle l’interface, avec ses vrais avatars"></p>
-
 <p align="center"><img src="assets/demo/fils.gif" alt="Démonstration : un fil déplié sous son message, réponse sur place, réaction, aide des raccourcis"></p>
 
 <p align="center"><img src="assets/demo/themes.gif" width="640" alt="Démonstration : thèmes de couleurs et styles de conversation"></p>
 
-*Maquette fictive (`--demo`). Le premier enregistrement vient de Rex ; les deux suivants de [VHS](https://github.com/charmbracelet/vhs), dont le terminal n’affiche pas les images (avatars en gros pixels).*
+*Maquette fictive (`--demo`). L’animation en tête de page est filmée dans Rex ; les deux ci-dessus viennent de [VHS](https://github.com/charmbracelet/vhs), dont le terminal n’affiche pas les images (avatars en gros pixels).*
 
 ## Ce qui fonctionne
 
