@@ -6,6 +6,7 @@
 mod app;
 mod avatars;
 mod cards;
+mod clipboard;
 mod notify;
 mod splash;
 mod ui;
@@ -401,6 +402,7 @@ fn handle_key(app: &mut App, key: KeyEvent) {
         let text = match dialog {
             app::Dialog::Edit { text, .. } => text,
             app::Dialog::Delete { reason, .. } => reason,
+            app::Dialog::Attach { text, .. } => text,
         };
         match key.code {
             KeyCode::Enter => app.dialog_submit(),
@@ -487,6 +489,8 @@ fn handle_key(app: &mut App, key: KeyEvent) {
                 KeyCode::Enter | KeyCode::Char(' ') => app.toggle_thread(),
                 KeyCode::Char('r') => app.start_reply(),
                 KeyCode::Char('+') => app.start_react(),
+                KeyCode::Char('a') => app.start_attach(),
+                KeyCode::Char('d') => app.download_selected(),
                 KeyCode::Char('e') => app.start_edit(),
                 KeyCode::Delete => app.start_delete(),
                 KeyCode::Char('i') => app.start_room_message(),

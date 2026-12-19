@@ -7,7 +7,9 @@ use ratatui::text::{Line, Span};
 
 use crate::app::{App, Focus, LineKind, RoomUi};
 use crate::avatars::{AvatarSize, user_key};
-use crate::ui::{Timeline, color_of, plural, separator, theme, truncate, wrap};
+use crate::ui::{
+    Timeline, attachment_label, color_of, plural, preview_cells, separator, theme, truncate, wrap,
+};
 
 /// Colonnes avant la carte : marqueur de sélection, avatar (4), espace.
 const CARD_X: usize = 6;
@@ -133,10 +135,28 @@ pub fn build(app: &App, room: &Room, ui: &RoomUi, width: usize) -> Timeline {
         } else {
             Style::new().fg(theme::TEXT).bg(bg)
         };
-        for chunk in wrap(&message.body, text_max) {
+        if !message.body.is_empty() || message.attachment.is_none() {
+            for chunk in wrap(&message.body, text_max) {
+                t.push(
+                    LineKind::Body(i),
+                    row(vec![Span::styled(chunk, body_style)]),
+                );
+            }
+        }
+        if let Some(a) = message.attachment.as_ref().filter(|_| !message.redacted) {
+            if let Some(path) = &a.preview {
+                let size = preview_cells(a, text_max);
+                t.image(t.lines.len(), (CARD_X + 2) as u16, size, path.clone());
+                for _ in 0..size.1 {
+                    t.push(LineKind::Body(i), row(Vec::new()));
+                }
+            }
             t.push(
                 LineKind::Body(i),
-                row(vec![Span::styled(chunk, body_style)]),
+                row(vec![Span::styled(
+                    truncate(&attachment_label(a), text_max),
+                    Style::new().fg(theme::ACCENT).bg(bg),
+                )]),
             );
         }
         if !message.reactions.is_empty() {
@@ -377,9 +397,27 @@ fn thread_section(
         } else {
             fill
         };
-        for chunk in wrap(&reply.body, text_max) {
+        if !reply.body.is_empty() || reply.attachment.is_none() {
+            for chunk in wrap(&reply.body, text_max) {
+                let mut line = rail();
+                line.push(Span::styled(format!("   {chunk}"), reply_style));
+                t.push(LineKind::ReplyBody(i, r), fill_line(line, width, fill));
+            }
+        }
+        if let Some(a) = reply.attachment.as_ref().filter(|_| !reply.redacted) {
+            if let Some(path) = &a.preview {
+                let size = preview_cells(a, text_max);
+                let col = Line::from(rail()).width() + 3;
+                t.image(t.lines.len(), col as u16, size, path.clone());
+                for _ in 0..size.1 {
+                    t.push(LineKind::ReplyBody(i, r), fill_line(rail(), width, fill));
+                }
+            }
             let mut line = rail();
-            line.push(Span::styled(format!("   {chunk}"), reply_style));
+            line.push(Span::styled(
+                format!("   {}", truncate(&attachment_label(a), text_max)),
+                fill.fg(theme::ACCENT),
+            ));
             t.push(LineKind::ReplyBody(i, r), fill_line(line, width, fill));
         }
         if !reply.reactions.is_empty() {

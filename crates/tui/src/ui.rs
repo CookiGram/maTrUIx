@@ -142,6 +142,65 @@ pub struct AvatarSlot {
     pub size: AvatarSize,
 }
 
+/// Aperçu d'image : position et taille en cellules.
+#[derive(Debug, Clone)]
+pub struct ImageSlot {
+    pub line: usize,
+    pub col: u16,
+    pub width: u16,
+    pub height: u16,
+    pub path: String,
+}
+
+/// Taille d'un aperçu en cellules (une cellule est environ deux fois plus
+/// haute que large), dans la limite de `max_cols` colonnes et 14 lignes.
+pub fn preview_cells(a: &engine::Attachment, max_cols: usize) -> (u16, u16) {
+    let cols = max_cols.clamp(8, 48) as u32;
+    let (w, h) = match (a.width, a.height) {
+        (Some(w), Some(h)) if w > 0 && h > 0 => (w, h),
+        _ => (4, 3),
+    };
+    let mut rows = (cols * h / w / 2).clamp(3, 14);
+    let cols = if rows == 14 {
+        (rows * 2 * w / h).clamp(8, cols)
+    } else {
+        cols
+    };
+    if rows < 3 {
+        rows = 3;
+    }
+    (cols as u16, rows as u16)
+}
+
+/// « 🖼 photo.png · 1,2 Mo · d ouvrir »
+pub fn attachment_label(a: &engine::Attachment) -> String {
+    let icon = match a.kind {
+        engine::AttachmentKind::Image => "🖼",
+        engine::AttachmentKind::Video => "🎬",
+        engine::AttachmentKind::Audio => "🎵",
+        engine::AttachmentKind::File => "📎",
+    };
+    let size = a
+        .size
+        .map(human_size)
+        .map(|s| format!(" · {s}"))
+        .unwrap_or_default();
+    let action = if a.source.is_empty() {
+        " · envoi…"
+    } else {
+        " · d ouvrir"
+    };
+    format!("{icon} {}{size}{action}", a.name)
+}
+
+fn human_size(bytes: u64) -> String {
+    match bytes {
+        0..1_000 => format!("{bytes} o"),
+        1_000..1_000_000 => format!("{} ko", bytes / 1_000),
+        _ => format!("{:.1} Mo", bytes as f64 / 1e6).replace('.', ","),
+    }
+}
+
 /// Conversation mise en lignes par un style.
 #[derive(Debug, Default)]
 pub struct Timeline {
@@ -153,6 +212,8 @@ pub struct Timeline {
     pub block_end: Vec<usize>,
     pub composer_line: Option<usize>,
     pub avatars: Vec<AvatarSlot>,
+    /// Aperçus d'images à placer (lignes réservées dans la conversation).
+    pub images: Vec<ImageSlot>,
     /// Première et dernière ligne de chaque réponse affichée (message, rang).
     pub reply_lines: HashMap<(usize, usize), (usize, usize)>,
 }
@@ -184,6 +245,19 @@ impl Timeline {
         for slot in &mut self.avatars {
             slot.line += pad;
         }
+        for slot in &mut self.images {
+            slot.line += pad;
+        }
+    }
+
+    pub fn image(&mut self, line: usize, col: u16, size: (u16, u16), path: String) {
+        self.images.push(ImageSlot {
+            line,
+            col,
+            width: size.0,
+            height: size.1,
+            path,
+        });
     }
 
     pub fn avatar(&mut self, line: usize, col: u16, key: String, size: AvatarSize) {
@@ -505,7 +579,10 @@ fn draw_rooms(frame: &mut Frame, app: &App, area: Rect) -> Rect {
             .map(|m| {
                 let name = app.engine.display_name(&m.sender);
                 let who = name.split_whitespace().next().unwrap_or(name).to_owned();
-                format!("{who} : {}", m.body)
+                match (&m.attachment, m.body.is_empty()) {
+                    (Some(a), true) => format!("{who} : 📎 {}", a.name),
+                    _ => format!("{who} : {}", m.body),
+                }
             })
             .unwrap_or_default();
         let preview = pad_to(
@@ -598,6 +675,23 @@ fn draw_dialog(frame: &mut Frame, app: &App) {
             ));
             (" Modifier le message ", lines)
         }
+        crate::app::Dialog::Attach { text, .. } => (
+            " Joindre un fichier ",
+            vec![
+                Line::raw("Glisse un fichier ici, ou tape son chemin."),
+                Line::styled(
+                    "Laisse vide pour envoyer l'image du presse-papiers (capture).",
+                    Style::new().fg(theme::DIM),
+                ),
+                Line::raw(""),
+                Line::raw(format!("{text}▏")),
+                Line::raw(""),
+                Line::styled(
+                    "Entrée envoyer · Échap annuler",
+                    Style::new().fg(theme::DIM),
+                ),
+            ],
+        ),
         crate::app::Dialog::Delete { author, reason, .. } => {
             let mine = author == app.engine.me();
             let who = if mine {
@@ -895,6 +989,21 @@ fn draw_main(frame: &mut Frame, app: &mut App) {
             render_avatar(frame, app, &slot.key, slot.size, inner.x + slot.col, y);
         }
     }
+    // Aperçus d'images entièrement visibles seulement (comme les avatars).
+    for slot in &t.images {
+        if slot.line >= scroll && slot.line + usize::from(slot.height) <= scroll + height {
+            let area = Rect::new(
+                inner.x + slot.col,
+                inner.y + (slot.line - scroll) as u16,
+                slot.width,
+                slot.height,
+            )
+            .intersection(inner);
+            if !area.is_empty() {
+                app.avatars.render_preview(frame, &slot.path, area);
+            }
+        }
+    }
 
     // Champ de rédaction du salon, toujours visible en bas.
     let room_target = Target::Room(room_id.clone());
@@ -944,6 +1053,8 @@ fn draw_main(frame: &mut Frame, app: &mut App) {
             ("r", "répondre"),
             ("+", "réagir"),
             ("e", "modifier"),
+            ("a", "joindre"),
+            ("d", "ouvrir"),
             ("Suppr", "supprimer"),
             ("m", "fenêtre principale"),
             ("o", "salon en onglet"),
@@ -957,6 +1068,8 @@ fn draw_main(frame: &mut Frame, app: &mut App) {
             ("r", "répondre"),
             ("+", "réagir"),
             ("e", "modifier"),
+            ("a", "joindre"),
+            ("d", "ouvrir"),
             ("Suppr", "supprimer"),
             ("i", "écrire"),
             ("n", "fil non lu"),
@@ -983,6 +1096,8 @@ fn draw_main(frame: &mut Frame, app: &mut App) {
                 ("r", "répondre"),
                 ("+", "réagir"),
                 ("e", "modifier"),
+                ("a", "joindre"),
+                ("d", "ouvrir"),
                 ("Suppr", "supprimer"),
                 ("i", "écrire"),
                 ("n", "fil non lu"),
@@ -1229,6 +1344,39 @@ mod tests_rooms {
                 .unwrap()
                 .redacted
         );
+    }
+
+    #[test]
+    fn joindre_un_fichier_et_chemin_glisse() {
+        use crate::app::clean_path;
+        assert_eq!(clean_path("  "), None);
+        assert_eq!(
+            clean_path("/tmp/Mon\\ fichier\\ (2).png").as_deref(),
+            Some("/tmp/Mon fichier (2).png")
+        );
+        assert_eq!(
+            clean_path("'/tmp/a b.pdf'").as_deref(),
+            Some("/tmp/a b.pdf")
+        );
+
+        let dir = std::env::temp_dir().join(format!("mx-joindre-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("note de test.txt");
+        std::fs::write(&file, b"bonjour").unwrap();
+
+        let mut app = app();
+        app.start_attach();
+        if let Some(crate::app::Dialog::Attach { text, .. }) = &mut app.dialog {
+            *text = file.to_string_lossy().replace(' ', "\\ ");
+        }
+        app.dialog_submit();
+        let room = app.engine.room(app.room_id()).unwrap();
+        let last = room.main().last().unwrap();
+        let a = last.attachment.as_ref().expect("pièce jointe");
+        assert_eq!(a.name, "note de test.txt");
+        assert_eq!(a.size, Some(7));
+        assert!(last.body.is_empty());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

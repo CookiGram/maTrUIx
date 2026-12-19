@@ -4152,6 +4152,7 @@ dependencies = [
  "engine",
  "libc",
  "matrix-sdk",
+ "mime",
  "serde_json",
  "tokio",
 ]

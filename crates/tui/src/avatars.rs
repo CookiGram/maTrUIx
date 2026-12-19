@@ -53,6 +53,8 @@ pub struct Avatars {
     picker: Option<Picker>,
     /// Vignettes du serveur déjà préparées (`None` : illisible), par fichier et taille.
     files: RefCell<HashMap<(String, AvatarSize), Option<Protocol>>>,
+    /// Aperçus d'images, par fichier et taille en cellules.
+    previews: RefCell<HashMap<(String, u16, u16), Option<Protocol>>>,
 }
 
 impl Avatars {
@@ -93,6 +95,7 @@ impl Avatars {
             images,
             picker: Some(picker.clone()),
             files: RefCell::default(),
+            previews: RefCell::default(),
         }
     }
 
@@ -132,6 +135,28 @@ impl Avatars {
 
     /// Vignette du serveur : rognée en carré, découpée en rond (personne) ou en
     /// carré arrondi (salon), comme les avatars de la maquette.
+    /// Aperçu d'image (pièce jointe), mis à l'échelle dans `area`.
+    pub fn render_preview(&self, frame: &mut Frame, path: &str, area: Rect) {
+        let mut previews = self.previews.borrow_mut();
+        let entry = previews
+            .entry((path.to_owned(), area.width, area.height))
+            .or_insert_with(|| {
+                let picker = self.picker.as_ref()?;
+                let image = image::ImageReader::open(path)
+                    .ok()?
+                    .with_guessed_format()
+                    .ok()?
+                    .decode()
+                    .ok()?;
+                picker
+                    .new_protocol(image, Size::new(area.width, area.height), Resize::Fit(None))
+                    .ok()
+            });
+        if let Some(protocol) = entry {
+            frame.render_widget(Image::new(protocol), area);
+        }
+    }
+
     fn prepare_file(&self, file: &str, round: bool, size: AvatarSize) -> Option<Protocol> {
         let picker = self.picker.as_ref()?;
         // Fichier du cache sans extension : format reconnu au contenu.

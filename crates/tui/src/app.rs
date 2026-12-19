@@ -88,6 +88,8 @@ pub enum Backend {
 pub enum Dialog {
     /// Nouveau texte de mon message.
     Edit { target: EventId, text: String },
+    /// Fichier à joindre : chemin tapé ou glissé ; vide = image du presse-papiers.
+    Attach { target: Target, text: String },
     /// Suppression, avec un motif facultatif (transmis par Matrix).
     Delete {
         target: EventId,
@@ -773,6 +775,47 @@ impl App {
         }
     }
 
+    /// `a` : joindre un fichier (dans le fil ouvert, sinon dans le salon).
+    pub fn start_attach(&mut self) {
+        let target = match (&self.pinned, &self.composer) {
+            (Some(t @ Target::Thread(..)), _) => t.clone(),
+            (_, Some(t)) => t.clone(),
+            _ => Target::Room(self.room_id().clone()),
+        };
+        self.dialog = Some(Dialog::Attach {
+            target,
+            text: String::new(),
+        });
+    }
+
+    /// `d` : enregistrer la pièce jointe choisie dans Téléchargements et l'ouvrir.
+    pub fn download_selected(&mut self) {
+        let Some((target, _)) = self.selected_target() else {
+            return;
+        };
+        let attachment = self
+            .engine
+            .room(self.room_id())
+            .and_then(|r| r.find(&target))
+            .and_then(|m| m.attachment.clone());
+        match attachment {
+            None => self.status = "Ce message n'a pas de pièce jointe.".into(),
+            Some(a) if a.source.is_empty() => {
+                self.status = "Pièce jointe en cours d'envoi.".into();
+            }
+            Some(a) if !self.live => {
+                self.status = format!("Maquette : {} n'existe pas vraiment.", a.name);
+            }
+            Some(a) => {
+                self.status = format!("Téléchargement de {}…", a.name);
+                self.act(Action::Engine(Command::Download {
+                    source: a.source,
+                    name: a.name,
+                }));
+            }
+        }
+    }
+
     /// Entrée dans la fenêtre de modification ou de suppression.
     pub fn dialog_submit(&mut self) {
         let Some(dialog) = self.dialog.take() else {
@@ -795,6 +838,24 @@ impl App {
                     body: text,
                 }));
                 self.status = "Message modifié.".into();
+            }
+            Dialog::Attach { target, text } => {
+                let path = match clean_path(&text) {
+                    Some(path) => path,
+                    None => match crate::clipboard::save_image() {
+                        Ok(path) => path,
+                        Err(e) => {
+                            self.status = e;
+                            return;
+                        }
+                    },
+                };
+                if !std::path::Path::new(&path).is_file() {
+                    self.status = format!("Fichier introuvable : {path}");
+                    return;
+                }
+                self.act(Action::Engine(Command::SendFile { target, path }));
+                self.status = "Fichier envoyé.".into();
             }
             Dialog::Delete {
                 target,
@@ -1096,4 +1157,35 @@ fn fold(text: &str) -> String {
             c => c,
         })
         .collect()
+}
+
+/// Chemin tapé ou glissé dans le terminal : guillemets, espaces échappés
+/// (« \ ») et « ~ » au début. `None` si rien n'est tapé.
+pub fn clean_path(text: &str) -> Option<String> {
+    let text = text.trim();
+    if text.is_empty() {
+        return None;
+    }
+    let text = text
+        .strip_prefix('\'')
+        .and_then(|t| t.strip_suffix('\''))
+        .or_else(|| text.strip_prefix('"').and_then(|t| t.strip_suffix('"')))
+        .unwrap_or(text);
+    let mut path = String::new();
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
+        if c == '\\' {
+            if let Some(next) = chars.next() {
+                path.push(next);
+            }
+        } else {
+            path.push(c);
+        }
+    }
+    if let Some(rest) = path.strip_prefix("~/")
+        && let Some(home) = std::env::var_os("HOME")
+    {
+        path = format!("{}/{rest}", home.to_string_lossy());
+    }
+    Some(path)
 }

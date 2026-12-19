@@ -42,6 +42,67 @@ pub struct Message {
     /// Réactions, dans l'ordre d'arrivée de chaque emoji.
     #[serde(default)]
     pub reactions: Vec<Reaction>,
+    /// Pièce jointe (image, fichier…).
+    #[serde(default)]
+    pub attachment: Option<Attachment>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AttachmentKind {
+    Image,
+    Video,
+    Audio,
+    File,
+}
+
+impl AttachmentKind {
+    /// D'après l'extension d'un nom de fichier.
+    pub fn of_name(name: &str) -> Self {
+        let ext = name
+            .rsplit_once('.')
+            .map(|(_, e)| e.to_lowercase())
+            .unwrap_or_default();
+        match ext.as_str() {
+            "png" | "jpg" | "jpeg" | "gif" | "webp" | "heic" => Self::Image,
+            "mp4" | "m4v" | "mov" | "webm" => Self::Video,
+            "mp3" | "m4a" | "ogg" | "oga" | "wav" => Self::Audio,
+            _ => Self::File,
+        }
+    }
+}
+
+impl Attachment {
+    /// Fichier local en cours d'envoi.
+    pub fn local(path: &str) -> Self {
+        let name = std::path::Path::new(path)
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| path.to_owned());
+        let kind = AttachmentKind::of_name(&name);
+        Self {
+            kind,
+            size: std::fs::metadata(path).ok().map(|m| m.len()),
+            width: None,
+            height: None,
+            source: String::new(),
+            preview: (kind == AttachmentKind::Image).then(|| path.to_owned()),
+            name,
+        }
+    }
+}
+
+/// Pièce jointe d'un message.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Attachment {
+    pub kind: AttachmentKind,
+    pub name: String,
+    pub size: Option<u64>,
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+    /// Où la trouver sur le serveur (description Matrix, en JSON).
+    pub source: String,
+    /// Aperçu téléchargé (chemin local), une fois disponible.
+    pub preview: Option<String>,
 }
 
 /// Une réaction (un emoji) et ceux qui l'ont mise, avec l'événement de chacun
@@ -266,6 +327,16 @@ pub enum Command {
         target: EventId,
         body: String,
     },
+    /// Envoyer un fichier (chemin local) dans un salon ou un fil.
+    SendFile {
+        target: Target,
+        path: String,
+    },
+    /// Enregistrer une pièce jointe dans Téléchargements et l'ouvrir.
+    Download {
+        source: String,
+        name: String,
+    },
     /// Supprimer un message (le mien, ou celui d'un autre en modération).
     Delete {
         room: RoomId,
@@ -373,6 +444,8 @@ impl Engine {
                     Err(EngineError::UnknownMessage(target.clone()))
                 }
             }
+            Command::SendFile { target, path } => self.send_file(target, path).map(|_| ()),
+            Command::Download { .. } => Ok(()),
             Command::Delete { room, target, .. } => {
                 self.redact(room, target);
                 Ok(())
@@ -509,6 +582,7 @@ impl Engine {
             redacted: false,
             mention: false,
             reactions: Vec::new(),
+            attachment: None,
         };
         self.activity_seq += 1;
         let seq = self.activity_seq;
@@ -557,6 +631,27 @@ impl Engine {
         Ok(id)
     }
 
+    /// Écho local d'un fichier envoyé : message sans texte avec sa pièce
+    /// jointe (une image s'affiche tout de suite depuis le fichier local).
+    pub fn send_file(&mut self, target: &Target, path: &str) -> Result<EventId, EngineError> {
+        let me = self.me.clone();
+        let root = match target {
+            Target::Room(_) => None,
+            Target::Thread(_, root) => Some(root),
+        };
+        let attachment = Attachment::local(path);
+        let id = self.receive(target.room(), me, &attachment.name, root)?;
+        if let Ok(room) = self.room_mut(target.room())
+            && let Some(m) = room.find_mut(&id)
+        {
+            m.body.clear();
+            m.pending = true;
+            m.attachment = Some(attachment);
+        }
+        self.revision += 1;
+        Ok(id)
+    }
+
     /// Identité du compte connecté (remplace celle de départ).
     pub fn set_me(&mut self, me: UserId, name: &str) {
         self.display_names.insert(me.clone(), name.to_owned());
@@ -581,6 +676,18 @@ impl Engine {
             }
         }
         self.revision += 1;
+    }
+
+    /// Aperçu téléchargé d'une pièce jointe.
+    pub fn set_preview(&mut self, room: &RoomId, id: &EventId, path: &str) {
+        if let Ok(room) = self.room_mut(room)
+            && let Some(message) = room.find_mut(id)
+            && let Some(attachment) = &mut message.attachment
+            && attachment.preview.as_deref() != Some(path)
+        {
+            attachment.preview = Some(path.to_owned());
+            self.revision += 1;
+        }
     }
 
     /// Droit de supprimer les messages des autres dans ce salon.
@@ -625,11 +732,18 @@ impl Engine {
                 None => &mut room.main,
                 Some(r) => room.threads.entry(r.clone()).or_default(),
             };
-            if mine && let Some(echo) = list.iter_mut().find(|m| m.pending && m.body == event.body)
+            if mine
+                && let Some(echo) = list.iter_mut().find(|m| {
+                    m.pending
+                        && m.body == event.body
+                        && m.attachment.as_ref().map(|a| &a.name)
+                            == event.attachment.as_ref().map(|a| &a.name)
+                })
             {
                 echo.id = event.id;
                 echo.minute = event.minute;
                 echo.pending = false;
+                echo.attachment = event.attachment;
                 self.revision += 1;
                 return Ok(());
             }
@@ -988,6 +1102,7 @@ mod tests {
             redacted: false,
             mention: false,
             reactions: Vec::new(),
+            attachment: None,
         };
         let bob = UserId("@bob:test".into());
         e.receive_event(&room, msg("$a", &bob, "racine"), None)
@@ -1057,6 +1172,7 @@ mod tests {
             redacted: false,
             mention: true,
             reactions: Vec::new(),
+            attachment: None,
         };
         e.receive_event(&room, m.clone(), None).unwrap();
         assert_eq!(e.rooms()[0].mentions, 1);
@@ -1108,6 +1224,31 @@ mod tests {
         })
         .unwrap();
         assert_eq!(e.room(&room).unwrap().main()[0].reactions.len(), 1);
+        // Fichier envoyé : écho local, puis écho du serveur (même nom) qui le
+        // remplace, avec sa source.
+        let echo = e
+            .send_file(&Target::Room(room.clone()), "/nulle/part/plan.pdf")
+            .unwrap();
+        let mut server = Message {
+            id: EventId("$f1".into()),
+            sender: me.clone(),
+            body: String::new(),
+            minute: 0,
+            pending: false,
+            stamp: 0,
+            edited: false,
+            redacted: false,
+            mention: false,
+            reactions: Vec::new(),
+            attachment: Some(Attachment::local("/nulle/part/plan.pdf")),
+        };
+        server.attachment.as_mut().unwrap().source = "{}".into();
+        e.receive_event(&room, server, None).unwrap();
+        let main = e.room(&room).unwrap().main();
+        assert!(main.iter().all(|m| m.id != echo));
+        let sent = main.iter().find(|m| m.id.0 == "$f1").unwrap();
+        assert_eq!(sent.attachment.as_ref().unwrap().name, "plan.pdf");
+        assert!(!sent.pending);
         e.redact(&room, &EventId("$r1".into()));
         assert_eq!(e.room(&room).unwrap().main()[0].reactions[0].by.len(), 1);
 
@@ -1119,7 +1260,7 @@ mod tests {
         m.mention = false;
         e.receive_event(&room, m, None).unwrap();
         e.redact(&room, &EventId("$b".into()));
-        let msg = &e.room(&room).unwrap().main()[1];
+        let msg = e.room(&room).unwrap().find(&EventId("$b".into())).unwrap();
         assert!(msg.redacted && msg.reactions.is_empty());
         // Sans accusé connu au chargement : tout est lu.
         e.apply_receipts(&room, None, &[], true);

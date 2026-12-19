@@ -14,6 +14,7 @@ Client [Matrix](https://matrix.org) pour le terminal [Rex](https://terminaltrove
 - **Tes vrais salons** : historique récent, nouveaux messages en direct, envoi dans un salon ou dans un fil (fils Matrix standard, compatibles Element).
 - **Conversations** : avatars du serveur (initiales à défaut), tri par dernière activité ou alphabétique, recherche par nom, filtre par espace.
 - **Messages** : modifications, réactions et suppressions affichées ; messages chiffrés lisibles après vérification de l’appareil par la clé de récupération d’Element.
+- **Pièces jointes** : images affichées dans la conversation (aperçu), fichiers, envoi d’un fichier ou d’une capture copiée.
 - **Modération du salon** : supprimer le message d’un autre quand mon niveau de pouvoir le permet (motif facultatif, journal local sans contenu).
 - **Lu/non-lu partagé** avec les autres clients (accusés de lecture Matrix, par conversation et par fil).
 - **Mentions** : signalées dans la conversation et la liste, alerte macOS pour une mention ou un message direct (sans le texte du message).
@@ -21,7 +22,7 @@ Client [Matrix](https://matrix.org) pour le terminal [Rex](https://terminaltrove
 - **Onglets Rex** : un salon ou un fil s’ouvre seul dans un onglet, en plein écran ; un seul onglet par cible ; reprise des onglets après un redémarrage de Rex ; état des non-lus signalé à Rex.
 - **Un seul moteur partagé** entre toutes les fenêtres : mêmes brouillons, mêmes non-lus, une seule session Matrix.
 
-**Pas encore** : pièces jointes, vérification par emoji, commandes `/admin`.
+**Pas encore** : vérification par emoji, commandes `/admin`.
 
 ## Prérequis
 
@@ -55,6 +56,8 @@ Au premier lancement, l’assistant demande le nom de ton serveur, puis ouvre la
 | `r` | répondre dans le fil du message choisi |
 | `+` | réagir au message choisi (1 à 8 : 👍 ❤️ 😂 😮 😢 🎉 ✅ 👀 ; une 2e fois retire) |
 | `e` | modifier mon message choisi |
+| `a` | joindre un fichier (glissé ou chemin tapé ; vide : image du presse-papiers) |
+| `d` | enregistrer la pièce jointe choisie dans Téléchargements et l'ouvrir |
 | `Suppr` | supprimer le message choisi (le mien ; celui d'un autre si je modère le salon) |
 | `n` | aller au prochain fil non lu ; `b` pour revenir |
 | `o` / `O` | ouvrir le salon / le fil dans un onglet Rex |

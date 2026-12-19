@@ -13,7 +13,11 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use config::Config;
-use engine::{Command, Encryption, Engine, EventId, Message, RoomId, Target, UserId};
+use engine::{
+    Attachment, AttachmentKind, Command, Encryption, Engine, EventId, Message, RoomId, Target,
+    UserId,
+};
+use matrix_sdk::attachment::AttachmentConfig;
 use matrix_sdk::authentication::oauth::OAuthSession;
 use matrix_sdk::authentication::oauth::registration::{
     ApplicationType, ClientMetadata, Localized, OAuthGrantType,
@@ -24,6 +28,7 @@ use matrix_sdk::deserialized_responses::TimelineEvent;
 use matrix_sdk::encryption::{BackupDownloadStrategy, EncryptionSettings};
 use matrix_sdk::media::{MediaFormat, MediaRequestParameters, MediaThumbnailSettings};
 use matrix_sdk::room::MessagesOptions;
+use matrix_sdk::room::reply::{EnforceThread, Reply};
 use matrix_sdk::ruma::api::client::receipt::create_receipt::v3::ReceiptType as CreateReceiptType;
 use matrix_sdk::ruma::events::SyncStateEvent;
 use matrix_sdk::ruma::events::reaction::ReactionEventContent;
@@ -33,7 +38,8 @@ use matrix_sdk::ruma::events::relation::Thread;
 use matrix_sdk::ruma::events::room::MediaSource;
 use matrix_sdk::ruma::events::room::encrypted::Relation as EncryptedRelation;
 use matrix_sdk::ruma::events::room::message::{
-    Relation, ReplacementMetadata, RoomMessageEventContent,
+    AddMentions, MessageType, Relation, ReplacementMetadata, ReplyWithinThread,
+    RoomMessageEventContent,
 };
 use matrix_sdk::ruma::events::room::redaction::SyncRoomRedactionEvent;
 use matrix_sdk::ruma::events::space::child::SpaceChildEventContent;
@@ -276,6 +282,19 @@ async fn run(
                 Command::Send { target, body } => {
                     let _ = send(&sender, &target, &body).await;
                 }
+                Command::SendFile { target, path } => {
+                    if let Err(e) = send_file(&sender, &target, &path).await {
+                        let text = format!("Envoi du fichier impossible : {e}");
+                        recovering(Box::new(move |engine| engine.set_notice(&text)));
+                    }
+                }
+                Command::Download { source, name } => {
+                    let text = match download(&sender, &source, &name).await {
+                        Ok(saved) => format!("Enregistré dans Téléchargements : {saved}"),
+                        Err(e) => format!("Téléchargement impossible : {e}"),
+                    };
+                    recovering(Box::new(move |engine| engine.set_notice(&text)));
+                }
                 Command::Recover { key } => recover(&sender, key.0, &recovering).await,
                 Command::MarkRead { target, up_to } => send_receipt(&sender, &target, &up_to).await,
                 Command::React { room, target, key } => react(&sender, &room, &target, &key).await,
@@ -481,8 +500,14 @@ fn fetch_avatar(client: Client, key: String, mxc: OwnedMxcUri, apply: Apply) {
 
 /// Cache des vignettes : `~/Library/Caches/matrix-terminal-client/avatars`.
 fn cache_dir() -> Result<PathBuf, String> {
+    cache_subdir("avatars")
+}
+
+fn cache_subdir(name: &str) -> Result<PathBuf, String> {
     let home = std::env::var_os("HOME").ok_or("HOME absent")?;
-    let dir = PathBuf::from(home).join("Library/Caches/matrix-terminal-client/avatars");
+    let dir = PathBuf::from(home)
+        .join("Library/Caches/matrix-terminal-client")
+        .join(name);
     create_private_dir(&dir)?;
     Ok(dir)
 }
@@ -875,6 +900,17 @@ async fn prepare(room: &Room, event: &TimelineEvent, apply: &Apply) -> Option<Ch
             return Some(Box::new(move |e| e.redact(&room_id, &target)));
         }
     };
+    if let Some(a) = &message.attachment
+        && a.kind == AttachmentKind::Image
+    {
+        fetch_preview(
+            room.client(),
+            room_id.clone(),
+            message.id.clone(),
+            a.source.clone(),
+            Arc::clone(apply),
+        );
+    }
     let sender = message.sender.clone();
     let name = match room.get_member_no_sync(&sender_id(&sender)).await {
         Ok(Some(member)) => {
@@ -938,6 +974,7 @@ fn decode(event: &TimelineEvent, me: &Me) -> Option<Decoded> {
     let stamp = u64::from(any.origin_server_ts().as_secs());
     let minute = local_minute(stamp);
     let mut mention = false;
+    let mut attachment = None;
     let (body, root) = match any {
         AnySyncTimelineEvent::MessageLike(AnySyncMessageLikeEvent::RoomMessage(
             SyncMessageLikeEvent::Original(e),
@@ -952,7 +989,11 @@ fn decode(event: &TimelineEvent, me: &Me) -> Option<Decoded> {
                 Some(Relation::Thread(t)) => Some(EventId(t.event_id.to_string())),
                 _ => None,
             };
-            let body = e.content.body().to_owned();
+            let mut body = e.content.body().to_owned();
+            if let Some((found, caption)) = attachment_of(&e.content.msgtype) {
+                body = caption.unwrap_or_default();
+                attachment = Some(found);
+            }
             if sender.0 != me.id {
                 mention = mentions_me(e.content.mentions.as_ref(), &body, me);
             }
@@ -1013,9 +1054,227 @@ fn decode(event: &TimelineEvent, me: &Me) -> Option<Decoded> {
             redacted,
             mention,
             reactions: Vec::new(),
+            attachment,
         },
         root,
     ))
+}
+
+/// Pièce jointe d'un message Matrix, et sa légende éventuelle.
+fn attachment_of(msgtype: &MessageType) -> Option<(Attachment, Option<String>)> {
+    fn dim(v: Option<UInt>) -> Option<u32> {
+        v.and_then(|v| u32::try_from(u64::from(v)).ok())
+    }
+    let (kind, body, filename, source, size, width, height) = match msgtype {
+        MessageType::Image(c) => {
+            let info = c.info.as_deref();
+            (
+                AttachmentKind::Image,
+                &c.body,
+                &c.filename,
+                &c.source,
+                info.and_then(|i| i.size),
+                dim(info.and_then(|i| i.width)),
+                dim(info.and_then(|i| i.height)),
+            )
+        }
+        MessageType::Video(c) => {
+            let info = c.info.as_deref();
+            (
+                AttachmentKind::Video,
+                &c.body,
+                &c.filename,
+                &c.source,
+                info.and_then(|i| i.size),
+                dim(info.and_then(|i| i.width)),
+                dim(info.and_then(|i| i.height)),
+            )
+        }
+        MessageType::Audio(c) => (
+            AttachmentKind::Audio,
+            &c.body,
+            &c.filename,
+            &c.source,
+            c.info.as_deref().and_then(|i| i.size),
+            None,
+            None,
+        ),
+        MessageType::File(c) => (
+            AttachmentKind::File,
+            &c.body,
+            &c.filename,
+            &c.source,
+            c.info.as_deref().and_then(|i| i.size),
+            None,
+            None,
+        ),
+        _ => return None,
+    };
+    // Matrix : `body` est le nom du fichier, sauf si `filename` est donné ;
+    // `body` est alors une légende.
+    let (name, caption) = match filename {
+        Some(f) if f != body => (f.clone(), Some(body.clone())),
+        _ => (body.clone(), None),
+    };
+    Some((
+        Attachment {
+            kind,
+            name,
+            size: size.map(u64::from),
+            width,
+            height,
+            source: serde_json::to_string(source).ok()?,
+            preview: None,
+        },
+        caption,
+    ))
+}
+
+/// Aperçu d'une image reçue (vignette 640 px), téléchargé en arrière-plan
+/// dans le cache privé ; le moteur reçoit son chemin.
+fn fetch_preview(client: Client, room: RoomId, id: EventId, source: String, apply: Apply) {
+    if let Ok(mut requested) = REQUESTED.lock()
+        && !requested.insert(format!("aperçu {source}"))
+    {
+        return;
+    }
+    tokio::spawn(async move {
+        let Ok(source) = serde_json::from_str::<MediaSource>(&source) else {
+            return;
+        };
+        let Ok(dir) = cache_subdir("previews") else {
+            return;
+        };
+        let path = dir.join(safe_name(&id.0));
+        if !path.exists() {
+            let request = MediaRequestParameters {
+                source,
+                format: MediaFormat::Thumbnail(MediaThumbnailSettings::new(
+                    UInt::from(640u32),
+                    UInt::from(480u32),
+                )),
+            };
+            let Ok(bytes) = client.media().get_media_content(&request, true).await else {
+                return;
+            };
+            if write_private(&path, &bytes).is_err() {
+                return;
+            }
+        }
+        let path = path.to_string_lossy().into_owned();
+        apply(Box::new(move |e| e.set_preview(&room, &id, &path)));
+    });
+}
+
+fn safe_name(text: &str) -> String {
+    text.chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect()
+}
+
+/// Type MIME d'après l'extension du fichier envoyé.
+fn mime_of(path: &std::path::Path) -> mime::Mime {
+    let ext = path
+        .extension()
+        .map(|e| e.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
+    let text = match ext.as_str() {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "heic" => "image/heic",
+        "svg" => "image/svg+xml",
+        "mp4" | "m4v" => "video/mp4",
+        "mov" => "video/quicktime",
+        "webm" => "video/webm",
+        "mp3" => "audio/mpeg",
+        "m4a" => "audio/mp4",
+        "ogg" | "oga" => "audio/ogg",
+        "wav" => "audio/wav",
+        "pdf" => "application/pdf",
+        "txt" | "log" | "md" => "text/plain",
+        "json" => "application/json",
+        "zip" => "application/zip",
+        _ => "application/octet-stream",
+    };
+    text.parse().unwrap_or(mime::APPLICATION_OCTET_STREAM)
+}
+
+/// Envoie un fichier local, dans le salon ou dans un fil.
+async fn send_file(client: &Client, target: &Target, path: &str) -> Result<(), String> {
+    let room = joined(client, target.room()).ok_or("salon inconnu")?;
+    let path = std::path::Path::new(path);
+    let data = tokio::fs::read(path)
+        .await
+        .map_err(|e| format!("lecture de {} : {e}", path.display()))?;
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "fichier".to_owned());
+    let mut config = AttachmentConfig::new();
+    if let Target::Thread(_, root) = target {
+        let root = OwnedEventId::try_from(root.0.as_str()).map_err(|e| e.to_string())?;
+        config = config.reply(Some(Reply {
+            event_id: root,
+            enforce_thread: EnforceThread::Threaded(ReplyWithinThread::No),
+            add_mentions: AddMentions::No,
+        }));
+    }
+    let mime = mime_of(path);
+    room.send_attachment(name, &mime, data, config)
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// Télécharge une pièce jointe dans ~/Downloads (sans écraser) et l'ouvre.
+async fn download(client: &Client, source: &str, name: &str) -> Result<String, String> {
+    let source: MediaSource = serde_json::from_str(source).map_err(|e| e.to_string())?;
+    let request = MediaRequestParameters {
+        source,
+        format: MediaFormat::File,
+    };
+    let bytes = client
+        .media()
+        .get_media_content(&request, true)
+        .await
+        .map_err(|e| e.to_string())?;
+    let home = std::env::var_os("HOME").ok_or("HOME absent")?;
+    let dir = PathBuf::from(home).join("Downloads");
+    // Nom sans chemin : un nom venu du serveur ne doit pas sortir du dossier.
+    let clean = std::path::Path::new(name)
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .filter(|n| !n.starts_with('.'))
+        .unwrap_or_else(|| "piece-jointe".to_owned());
+    let (stem, ext) = match clean.rsplit_once('.') {
+        Some((s, e)) if !s.is_empty() => (s.to_owned(), format!(".{e}")),
+        _ => (clean.clone(), String::new()),
+    };
+    let mut path = dir.join(&clean);
+    let mut n = 1;
+    while path.exists() {
+        n += 1;
+        path = dir.join(format!("{stem} ({n}){ext}"));
+    }
+    tokio::fs::write(&path, &bytes)
+        .await
+        .map_err(|e| e.to_string())?;
+    let _ = std::process::Command::new("/usr/bin/open")
+        .arg(&path)
+        .spawn();
+    Ok(path
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned())
 }
 
 /// Me mentionne-t-on ? Mentions explicites (Matrix 1.7) d'abord, sinon mon
