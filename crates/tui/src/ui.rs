@@ -183,7 +183,7 @@ impl Timeline {
     }
 }
 
-fn render_avatar(frame: &mut Frame, app: &App, key: &str, size: AvatarSize, x: u16, y: u16) {
+pub fn render_avatar(frame: &mut Frame, app: &App, key: &str, size: AvatarSize, x: u16, y: u16) {
     if let Some(protocol) = app.avatars.get(key, size) {
         let (w, h) = size.cells();
         frame.render_widget(Image::new(protocol), Rect::new(x, y, w, h));
@@ -453,14 +453,6 @@ fn draw_rooms(frame: &mut Frame, app: &App, area: Rect) -> Rect {
         );
     }
 
-    // Logo en bas de la barre latérale, s'il reste la place sous la liste.
-    let (logo_w, logo_h) = AvatarSize::Logo.cells();
-    let rooms_end = inner.y + (app.rooms.len() as u16) * 3;
-    if inner.width >= logo_w && inner.bottom() > rooms_end + logo_h {
-        let x = inner.x + (inner.width - logo_w) / 2;
-        let y = inner.bottom() - logo_h - 1;
-        render_avatar(frame, app, "logo", AvatarSize::Logo, x, y);
-    }
     inner
 }
 

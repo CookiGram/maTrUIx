@@ -16,6 +16,8 @@ pub enum AvatarSize {
     Small,
     /// Logo complet de l'application, en bas de la barre latérale : 28 × 14.
     Logo,
+    /// Logo de l'écran d'ouverture : 48 × 24.
+    Splash,
 }
 
 impl AvatarSize {
@@ -24,6 +26,7 @@ impl AvatarSize {
             AvatarSize::Large => (4, 2),
             AvatarSize::Small => (2, 1),
             AvatarSize::Logo => (28, 14),
+            AvatarSize::Splash => (48, 24),
         }
     }
 }
@@ -54,7 +57,7 @@ impl Avatars {
                 continue;
             };
             let sizes: &[AvatarSize] = if key == "logo" {
-                &[AvatarSize::Logo]
+                &[AvatarSize::Logo, AvatarSize::Splash]
             } else {
                 &[AvatarSize::Large, AvatarSize::Small]
             };

@@ -6,6 +6,7 @@
 mod app;
 mod avatars;
 mod cards;
+mod splash;
 mod ui;
 
 use std::io::stdout;
@@ -76,6 +77,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut app = App::new(engine, backend, open, avatars::Avatars::load(&picker));
     if let Some(warning) = warning {
         app.status = warning;
+    }
+    // Écran d'ouverture de la fenêtre principale (pas pour un onglet).
+    if app.pinned.is_none() {
+        splash::play(&mut terminal, &app)?;
     }
     // Touches et souris lues dans un fil à part, après la détection d'image.
     std::thread::spawn(move || {
