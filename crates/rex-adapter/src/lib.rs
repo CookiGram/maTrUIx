@@ -1,0 +1,132 @@
+//! Tout ce qui est propre au terminal Rex. Le moteur n'en dépend pas.
+//!
+//! Un onglet de salon ou de fil est une fenêtre Rex nommée d'après l'adresse
+//! de la cible. « Ouvrir » sélectionne la fenêtre si elle existe déjà, sinon
+//! la crée : jamais deux onglets pour la même cible.
+//!
+//! La CLI Rex est appelée par `$REX_BIN_DIR/rex`, jamais par le `PATH` :
+//! sur certains postes, un autre programme nommé `rex` (l'outil de
+//! déploiement Perl de Homebrew) la masque.
+
+use std::fmt;
+use std::path::PathBuf;
+use std::process::Command;
+
+use engine::Target;
+
+/// Préfixe des fenêtres Rex ouvertes par le client.
+pub const LABEL_PREFIX: &str = "mx:";
+
+/// Nom de la fenêtre Rex d'une cible.
+pub fn window_label(target: &Target) -> String {
+    format!("{LABEL_PREFIX}{}", target.to_address())
+}
+
+/// Cible correspondant à un nom de fenêtre, si la fenêtre a été ouverte par le client.
+pub fn target_from_label(label: &str) -> Option<Target> {
+    Target::parse(label.strip_prefix(LABEL_PREFIX)?).ok()
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Opened {
+    Created,
+    Focused,
+}
+
+#[derive(Debug)]
+pub enum RexError {
+    /// Pas dans un onglet Rex (`REX_BIN_DIR` absent).
+    NotInRex,
+    Command(String),
+    Output(String),
+}
+
+impl fmt::Display for RexError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            RexError::NotInRex => f.write_str("pas dans Rex : REX_BIN_DIR n'est pas défini"),
+            RexError::Command(e) => write!(f, "commande rex en échec : {e}"),
+            RexError::Output(e) => write!(f, "réponse rex illisible : {e}"),
+        }
+    }
+}
+
+impl std::error::Error for RexError {}
+
+/// Chemin de la CLI du terminal Rex.
+pub fn rex_bin() -> Result<PathBuf, RexError> {
+    std::env::var_os("REX_BIN_DIR")
+        .map(|dir| PathBuf::from(dir).join("rex"))
+        .ok_or(RexError::NotInRex)
+}
+
+/// Noms des fenêtres de la session courante, à partir de `rex window ls --json`.
+pub fn window_labels(json: &str) -> Result<Vec<String>, RexError> {
+    let value: serde_json::Value =
+        serde_json::from_str(json).map_err(|e| RexError::Output(e.to_string()))?;
+    let windows = value
+        .get("windows")
+        .and_then(|w| w.as_array())
+        .ok_or_else(|| RexError::Output("champ « windows » absent".into()))?;
+    Ok(windows
+        .iter()
+        .filter_map(|w| w.get("label").and_then(|l| l.as_str()).map(str::to_owned))
+        .collect())
+}
+
+fn run(args: &[&str]) -> Result<String, RexError> {
+    let output = Command::new(rex_bin()?)
+        .args(args)
+        .output()
+        .map_err(|e| RexError::Command(e.to_string()))?;
+    if !output.status.success() {
+        return Err(RexError::Command(
+            String::from_utf8_lossy(&output.stderr).trim().to_owned(),
+        ));
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+/// Ouvre la cible dans un onglet Rex : sélectionne la fenêtre existante,
+/// ou en crée une qui lance `command` (le client, positionné sur la cible).
+pub fn open(target: &Target, command: &[String]) -> Result<Opened, RexError> {
+    let label = window_label(target);
+    let labels = window_labels(&run(&["window", "ls", "--json"])?)?;
+    if labels.iter().any(|l| l == &label) {
+        run(&["focus", &label])?;
+        return Ok(Opened::Focused);
+    }
+    let mut args: Vec<&str> = vec!["window", "new", &label, "--"];
+    args.extend(command.iter().map(String::as_str));
+    run(&args)?;
+    Ok(Opened::Created)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use engine::{EventId, RoomId};
+
+    #[test]
+    fn nom_de_fenetre_aller_retour() {
+        let fil = Target::Thread(RoomId("!a:x".into()), EventId("$q".into()));
+        let label = window_label(&fil);
+        assert_eq!(label, "mx:room/!a:x/thread/$q");
+        assert_eq!(target_from_label(&label), Some(fil));
+        assert_eq!(target_from_label("Window c2342e59"), None);
+    }
+
+    #[test]
+    fn lecture_de_la_liste_des_fenetres() {
+        // Forme observée de `rex window ls --json` (champs inutiles retirés).
+        let json = r#"{"session_id":"session:1","label":"silent-alcove","windows":[
+            {"window_id":"window:1","label":"Window c2342e59"},
+            {"window_id":"window:2","label":"mx:room/!a:x"}]}"#;
+        assert_eq!(
+            window_labels(json).unwrap(),
+            vec!["Window c2342e59".to_owned(), "mx:room/!a:x".to_owned()]
+        );
+        assert!(window_labels("{}").is_err());
+        assert!(window_labels("pas du json").is_err());
+    }
+}

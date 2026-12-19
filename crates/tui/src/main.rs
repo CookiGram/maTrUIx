@@ -1,0 +1,131 @@
+//! Maquette du jalon 1 : interface terminal sur un moteur fictif (deux salons,
+//! sans serveur ni compte).
+//!
+//! Usage : `tui [--open <adresse>]`, par exemple `--open 'room/!salon-a:fictif'`.
+
+mod app;
+mod ui;
+
+use std::io::stdout;
+
+use engine::Target;
+use ratatui::DefaultTerminal;
+use ratatui::crossterm::event::{
+    self, DisableMouseCapture, EnableMouseCapture, Event, KeyCode, KeyEvent, KeyEventKind,
+    KeyModifiers, MouseButton, MouseEventKind,
+};
+use ratatui::crossterm::execute;
+
+use app::{App, Focus};
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let open = parse_args(std::env::args().skip(1))?;
+    let mut app = App::new(open);
+
+    let mut terminal = ratatui::init();
+    execute!(stdout(), EnableMouseCapture)?;
+    let result = run(&mut terminal, &mut app);
+    let _ = execute!(stdout(), DisableMouseCapture);
+    ratatui::restore();
+    result.map_err(Into::into)
+}
+
+fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Option<Target>, String> {
+    let mut open = None;
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--open" => {
+                let address = args.next().ok_or("--open attend une adresse")?;
+                open = Some(Target::parse(&address).map_err(|e| e.to_string())?);
+            }
+            "-h" | "--help" => {
+                println!(
+                    "Usage : tui [--open <adresse>]\n  adresse : room/<id> ou room/<id>/thread/<id>"
+                );
+                std::process::exit(0);
+            }
+            other => return Err(format!("argument inconnu : {other}")),
+        }
+    }
+    Ok(open)
+}
+
+/// Boucle sans minuterie : on ne redessine qu'après un événement.
+fn run(terminal: &mut DefaultTerminal, app: &mut App) -> std::io::Result<()> {
+    loop {
+        terminal.draw(|frame| ui::draw(frame, app))?;
+        // Ce qui vient d'être affiché devient lu ; redessiner pour mettre à jour les compteurs.
+        if app.mark_visible() {
+            continue;
+        }
+        if app.quit {
+            return Ok(());
+        }
+        match event::read()? {
+            Event::Key(key) if key.kind == KeyEventKind::Press => {
+                app.status.clear();
+                handle_key(app, key);
+            }
+            Event::Mouse(mouse) => match mouse.kind {
+                MouseEventKind::Down(MouseButton::Left) => {
+                    app.status.clear();
+                    app.click(mouse.column, mouse.row);
+                }
+                MouseEventKind::ScrollDown => app.scroll_by(3),
+                MouseEventKind::ScrollUp => app.scroll_by(-3),
+                _ => {}
+            },
+            _ => {}
+        }
+    }
+}
+
+fn handle_key(app: &mut App, key: KeyEvent) {
+    if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') {
+        app.quit = true;
+        return;
+    }
+    if app.composer.is_some() {
+        match key.code {
+            KeyCode::Enter => app.composer_send(),
+            KeyCode::Esc => app.composer_close(),
+            KeyCode::Backspace => app.composer_edit(|text| {
+                text.pop();
+            }),
+            KeyCode::Char(c) => app.composer_edit(|text| text.push(c)),
+            _ => {}
+        }
+        return;
+    }
+    match key.code {
+        KeyCode::Char('q') => app.quit = true,
+        KeyCode::Tab => app.toggle_focus(),
+        KeyCode::F(5) => app.demo_late_reply(),
+        KeyCode::F(6) => app.demo_new_message(),
+        KeyCode::Char('o') => app.open_in_rex(false),
+        KeyCode::Char('O') => app.open_in_rex(true),
+        _ => match app.focus {
+            Focus::Rooms => match key.code {
+                KeyCode::Up => app.move_room(-1),
+                KeyCode::Down => app.move_room(1),
+                KeyCode::Enter | KeyCode::Right => app.focus = Focus::Timeline,
+                _ => {}
+            },
+            Focus::Timeline => match key.code {
+                KeyCode::Up => app.move_selection(-1),
+                KeyCode::Down => app.move_selection(1),
+                KeyCode::Home => app.select_edge(false),
+                KeyCode::End => app.select_edge(true),
+                KeyCode::PageUp => app.scroll_by(-10),
+                KeyCode::PageDown => app.scroll_by(10),
+                KeyCode::Enter | KeyCode::Char(' ') => app.toggle_thread(),
+                KeyCode::Char('r') => app.start_reply(),
+                KeyCode::Char('i') => app.start_room_message(),
+                KeyCode::Char('n') => app.next_unread_thread(),
+                KeyCode::Char('b') => app.go_back(),
+                KeyCode::Left | KeyCode::Esc => app.focus = Focus::Rooms,
+                _ => {}
+            },
+        },
+    }
+}

@@ -1,0 +1,442 @@
+//! État de l'interface et actions de l'utilisateur. L'état Matrix (messages,
+//! lu/non-lu, brouillons) vit dans le moteur ; ici, seulement ce qui est propre
+//! à cette vue : salon affiché, sélection, fils dépliés, défilement.
+
+use std::collections::{HashMap, HashSet};
+
+use engine::{Engine, EventId, RoomId, Target, demo};
+use ratatui::layout::Rect;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Focus {
+    Rooms,
+    Timeline,
+}
+
+/// Ce que montre chaque ligne de la conversation affichée.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LineKind {
+    Header(usize),
+    Body(usize),
+    Summary(usize),
+    Preview(usize),
+    Reply(usize, usize),
+    ReplyBody(usize, usize),
+    Composer,
+    Draft,
+    Blank(usize),
+}
+
+/// État de la vue pour un salon : chaque vue garde sa propre position de lecture.
+#[derive(Debug, Default)]
+pub struct RoomUi {
+    pub selected: usize,
+    pub expanded: HashSet<EventId>,
+    /// Première ligne affichée.
+    pub scroll: usize,
+    /// La vue suit la sélection (faux après un défilement à la souris).
+    pub follow: bool,
+    /// Placer ce message en haut de la vue au prochain affichage.
+    pub scroll_to: Option<usize>,
+    /// Point de lecture à retrouver après « fil non lu suivant ».
+    pub back: Option<(usize, Option<(LineKind, usize)>)>,
+    /// Ligne qui doit rester en haut de la vue quand le contenu change ailleurs.
+    pub anchor: Option<(LineKind, usize)>,
+    /// Messages lus pendant cette visite : ils gardent la marque « nouveau »
+    /// jusqu'au changement de salon.
+    pub fresh: HashSet<EventId>,
+}
+
+/// Géométrie du dernier affichage, pour la souris et le marquage « lu ».
+#[derive(Debug, Default)]
+pub struct Geometry {
+    pub rooms_inner: Rect,
+    pub timeline_inner: Rect,
+    pub kinds: Vec<LineKind>,
+    pub scroll: usize,
+}
+
+pub struct App {
+    pub engine: Engine,
+    question: EventId,
+    demo_count: u32,
+    pub rooms: Vec<RoomId>,
+    pub current: usize,
+    pub focus: Focus,
+    pub ui: HashMap<RoomId, RoomUi>,
+    pub composer: Option<Target>,
+    pub status: String,
+    pub quit: bool,
+    pub geometry: Geometry,
+}
+
+impl App {
+    pub fn new(open: Option<Target>) -> Self {
+        let (engine, question) = demo::engine();
+        let rooms = engine.rooms().into_iter().map(|r| r.id).collect();
+        let mut app = App {
+            engine,
+            question,
+            demo_count: 0,
+            rooms,
+            current: 0,
+            focus: Focus::Rooms,
+            ui: HashMap::new(),
+            composer: None,
+            status: String::new(),
+            quit: false,
+            geometry: Geometry::default(),
+        };
+        match open {
+            Some(target) => app.open_target(&target),
+            None => app.select_room(0),
+        }
+        app
+    }
+
+    pub fn room_id(&self) -> &RoomId {
+        &self.rooms[self.current]
+    }
+
+    pub fn room_ui(&self) -> &RoomUi {
+        &self.ui[self.room_id()]
+    }
+
+    fn room_ui_mut(&mut self) -> &mut RoomUi {
+        let id = self.room_id().clone();
+        self.ui
+            .get_mut(&id)
+            .expect("état de vue créé à l'ouverture du salon")
+    }
+
+    fn main_len(&self) -> usize {
+        self.engine
+            .room(self.room_id())
+            .map_or(0, |r| r.main().len())
+    }
+
+    fn selected_id(&self) -> Option<EventId> {
+        let room = self.engine.room(self.room_id())?;
+        room.main()
+            .get(self.room_ui().selected)
+            .map(|m| m.id.clone())
+    }
+
+    pub fn select_room(&mut self, index: usize) {
+        if index >= self.rooms.len() {
+            return;
+        }
+        if let Some(previous) = self.rooms.get(self.current).cloned()
+            && previous != self.rooms[index]
+            && let Some(ui) = self.ui.get_mut(&previous)
+        {
+            ui.fresh.clear();
+        }
+        self.current = index;
+        self.composer = None;
+        let id = self.room_id().clone();
+        if !self.ui.contains_key(&id) {
+            let room = self.engine.room(&id).expect("salon connu");
+            let len = room.main().len();
+            let first_unread = (0..len).find(|&i| !room.is_main_read(i));
+            let state = RoomUi {
+                selected: first_unread.unwrap_or(len.saturating_sub(1)),
+                follow: true,
+                ..RoomUi::default()
+            };
+            self.ui.insert(id, state);
+        }
+    }
+
+    /// Positionne la vue sur une cible : salon, ou fil déplié.
+    pub fn open_target(&mut self, target: &Target) {
+        let Some(index) = self.rooms.iter().position(|r| r == target.room()) else {
+            self.status = format!("cible inconnue : {target}");
+            self.select_room(0);
+            return;
+        };
+        self.select_room(index);
+        self.focus = Focus::Timeline;
+        if let Target::Thread(_, root) = target {
+            let position = self
+                .engine
+                .room(target.room())
+                .and_then(|r| r.main_index(root));
+            if let Some(i) = position {
+                let ui = self.room_ui_mut();
+                ui.selected = i;
+                ui.expanded.insert(root.clone());
+                ui.scroll_to = Some(i);
+                ui.follow = true;
+            }
+        }
+    }
+
+    pub fn toggle_focus(&mut self) {
+        self.focus = match self.focus {
+            Focus::Rooms => Focus::Timeline,
+            Focus::Timeline => Focus::Rooms,
+        };
+    }
+
+    pub fn move_room(&mut self, delta: isize) {
+        let next = self.current.saturating_add_signed(delta);
+        self.select_room(next.min(self.rooms.len() - 1));
+    }
+
+    pub fn move_selection(&mut self, delta: isize) {
+        let len = self.main_len();
+        if len == 0 {
+            return;
+        }
+        let ui = self.room_ui_mut();
+        ui.selected = ui.selected.saturating_add_signed(delta).min(len - 1);
+        ui.follow = true;
+    }
+
+    pub fn select_edge(&mut self, last: bool) {
+        let len = self.main_len();
+        let ui = self.room_ui_mut();
+        ui.selected = if last { len.saturating_sub(1) } else { 0 };
+        ui.follow = true;
+    }
+
+    pub fn scroll_by(&mut self, delta: isize) {
+        let ui = self.room_ui_mut();
+        ui.scroll = ui.scroll.saturating_add_signed(delta);
+        ui.follow = false;
+        ui.anchor = None;
+    }
+
+    pub fn toggle_thread(&mut self) {
+        let Some(id) = self.selected_id() else { return };
+        let has_thread = self
+            .engine
+            .room(self.room_id())
+            .is_some_and(|r| !r.thread(&id).is_empty());
+        if !has_thread {
+            self.status = "Ce message n'a pas de fil : r pour y répondre.".into();
+            return;
+        }
+        let ui = self.room_ui_mut();
+        if !ui.expanded.remove(&id) {
+            ui.expanded.insert(id.clone());
+        }
+        ui.follow = true;
+        if matches!(&self.composer, Some(Target::Thread(_, root)) if root == &id) {
+            self.composer = None;
+        }
+    }
+
+    pub fn start_reply(&mut self) {
+        let Some(id) = self.selected_id() else { return };
+        let room = self.room_id().clone();
+        let ui = self.room_ui_mut();
+        ui.expanded.insert(id.clone());
+        ui.follow = true;
+        self.composer = Some(Target::Thread(room, id));
+        self.focus = Focus::Timeline;
+    }
+
+    pub fn start_room_message(&mut self) {
+        self.composer = Some(Target::Room(self.room_id().clone()));
+        self.focus = Focus::Timeline;
+        self.room_ui_mut().follow = true;
+    }
+
+    pub fn composer_edit(&mut self, edit: impl FnOnce(&mut String)) {
+        let Some(target) = self.composer.clone() else {
+            return;
+        };
+        let mut text = self.engine.draft(&target).to_owned();
+        edit(&mut text);
+        self.engine.set_draft(&target, text);
+    }
+
+    pub fn composer_send(&mut self) {
+        let Some(target) = self.composer.clone() else {
+            return;
+        };
+        let text = self.engine.draft(&target).to_owned();
+        match self.engine.send(&target, &text) {
+            Ok(_) => {
+                self.status = "Envoyé.".into();
+                if let Target::Room(_) = target {
+                    self.composer = None;
+                    self.select_edge(true);
+                }
+            }
+            Err(e) => self.status = e.to_string(),
+        }
+    }
+
+    pub fn composer_close(&mut self) {
+        self.composer = None;
+    }
+
+    /// Fil non lu suivant : le déplie et le place en haut de la vue.
+    pub fn next_unread_thread(&mut self) {
+        let Some(room) = self.engine.room(self.room_id()) else {
+            return;
+        };
+        let len = room.main().len();
+        let start = self.room_ui().selected;
+        let found = (1..=len)
+            .map(|k| (start + k) % len)
+            .find(|&i| room.unread_in_thread(&room.main()[i].id) > 0);
+        let Some(i) = found else {
+            self.status = "Aucun fil non lu dans ce salon.".into();
+            return;
+        };
+        let id = room.main()[i].id.clone();
+        let ui = self.room_ui_mut();
+        ui.back = Some((ui.selected, ui.anchor));
+        ui.selected = i;
+        ui.expanded.insert(id);
+        ui.scroll_to = Some(i);
+        ui.follow = true;
+        self.focus = Focus::Timeline;
+        self.status = "b : revenir au point de lecture précédent.".into();
+    }
+
+    pub fn go_back(&mut self) {
+        let ui = self.room_ui_mut();
+        match ui.back.take() {
+            Some((selected, anchor)) => {
+                ui.selected = selected;
+                ui.anchor = anchor;
+                ui.follow = true;
+            }
+            None => self.status = "Pas de point de lecture précédent.".into(),
+        }
+    }
+
+    pub fn click(&mut self, column: u16, row: u16) {
+        let rooms = self.geometry.rooms_inner;
+        if rooms.contains((column, row).into()) {
+            self.focus = Focus::Rooms;
+            self.select_room(usize::from(row - rooms.y));
+            return;
+        }
+        let timeline = self.geometry.timeline_inner;
+        if !timeline.contains((column, row).into()) {
+            return;
+        }
+        self.focus = Focus::Timeline;
+        let line = self.geometry.scroll + usize::from(row - timeline.y);
+        match self.geometry.kinds.get(line).copied() {
+            Some(LineKind::Header(i) | LineKind::Body(i)) => {
+                let ui = self.room_ui_mut();
+                ui.selected = i;
+            }
+            Some(
+                LineKind::Summary(i)
+                | LineKind::Preview(i)
+                | LineKind::Reply(i, _)
+                | LineKind::ReplyBody(i, _),
+            ) => {
+                self.room_ui_mut().selected = i;
+                self.toggle_thread();
+            }
+            _ => {}
+        }
+    }
+
+    /// Marque comme lu ce qui est visible à l'écran. Renvoie vrai si l'état a changé.
+    /// Un fil replié n'est pas lu : seules ses réponses affichées le sont.
+    pub fn mark_visible(&mut self) -> bool {
+        let Some(room) = self.engine.room(self.room_id()) else {
+            return false;
+        };
+        let height = usize::from(self.geometry.timeline_inner.height);
+        let start = self.geometry.scroll.min(self.geometry.kinds.len());
+        let end = (start + height).min(self.geometry.kinds.len());
+        let mut last_main = None;
+        let mut last_reply: HashMap<usize, usize> = HashMap::new();
+        for kind in &self.geometry.kinds[start..end] {
+            match *kind {
+                LineKind::Header(i) => last_main = last_main.max(Some(i)),
+                LineKind::Reply(i, r) => {
+                    let entry = last_reply.entry(i).or_insert(r);
+                    *entry = (*entry).max(r);
+                }
+                _ => {}
+            }
+        }
+        let mut marks = Vec::new();
+        if let Some(i) = last_main.filter(|&i| !room.is_main_read(i)) {
+            marks.push((Target::Room(room.id.clone()), room.main()[i].id.clone()));
+        }
+        for (i, r) in last_reply {
+            let root = &room.main()[i].id;
+            if !room.is_reply_read(root, r) {
+                let reply = room.thread(root)[r].id.clone();
+                marks.push((Target::Thread(room.id.clone(), root.clone()), reply));
+            }
+        }
+        let changed = !marks.is_empty();
+        let fresh = self.fresh_visible(start, end);
+        self.room_ui_mut().fresh.extend(fresh);
+        for (target, id) in marks {
+            let _ = self.engine.mark_read(&target, &id);
+        }
+        changed
+    }
+
+    /// Messages non lus parmi les lignes visibles [start, end).
+    fn fresh_visible(&self, start: usize, end: usize) -> Vec<EventId> {
+        let Some(room) = self.engine.room(self.room_id()) else {
+            return Vec::new();
+        };
+        self.geometry.kinds[start..end]
+            .iter()
+            .filter_map(|kind| match *kind {
+                LineKind::Header(i) if !room.is_main_read(i) => Some(room.main()[i].id.clone()),
+                LineKind::Reply(i, r) => {
+                    let root = &room.main()[i].id;
+                    (!room.is_reply_read(root, r)).then(|| room.thread(root)[r].id.clone())
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    pub fn demo_late_reply(&mut self) {
+        demo::late_reply(&mut self.engine, &self.question, self.demo_count);
+        self.demo_count += 1;
+        self.status = "Démo : réponse tardive reçue dans le fil de la question du salon A.".into();
+    }
+
+    pub fn demo_new_message(&mut self) {
+        let room = self.room_id().clone();
+        demo::new_message(&mut self.engine, &room, self.demo_count);
+        self.demo_count += 1;
+        self.status = "Démo : nouveau message reçu dans ce salon.".into();
+    }
+
+    /// Ouvre le salon, ou le fil du message sélectionné, dans un onglet Rex.
+    pub fn open_in_rex(&mut self, thread: bool) {
+        let target = match (thread, self.selected_id()) {
+            (true, Some(root)) => Target::Thread(self.room_id().clone(), root),
+            _ => Target::Room(self.room_id().clone()),
+        };
+        let command = match std::env::current_exe() {
+            Ok(exe) => vec![
+                exe.to_string_lossy().into_owned(),
+                "--open".to_owned(),
+                target.to_address(),
+            ],
+            Err(e) => {
+                self.status = format!("Exécutable introuvable : {e}");
+                return;
+            }
+        };
+        self.status = match rex_adapter::open(&target, &command) {
+            Ok(rex_adapter::Opened::Created) => format!("Onglet Rex créé : {target}"),
+            Ok(rex_adapter::Opened::Focused) => {
+                format!("Onglet Rex déjà ouvert, sélectionné : {target}")
+            }
+            Err(e) => format!("Rex : {e}"),
+        };
+    }
+}

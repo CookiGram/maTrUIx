@@ -1,0 +1,12 @@
+[package]
+name = "tui"
+description = "Interface terminal (maquette du jalon 1)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+engine.workspace = true
+rex-adapter.workspace = true
+ratatui.workspace = true

@@ -4,11 +4,44 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## État du dépôt
 
-Le cahier des charges `CAHIER-DES-CHARGES.md` (v0.3) est **validé depuis le 2026-12-19** et reste la source de vérité ; le relire avant toute proposition. Pile retenue : Rust, matrix-rust-sdk, ratatui (+ ratatui-image). Pas encore de code : le jalon 1 est une maquette fictive dans Rex (moteur factice, deux salons fictifs, sans serveur ni compte).
+Le cahier des charges `CAHIER-DES-CHARGES.md` (v0.3) est **validé depuis le 2026-12-19** et reste la source de vérité ; le relire avant toute proposition. Pile retenue : Rust, matrix-rust-sdk, ratatui (+ ratatui-image). Jalon 1 en cours : maquette fictive dans Rex (moteur factice, deux salons fictifs, sans serveur ni compte).
 
 **Règles** : aucun changement du serveur Matrix sans décision explicite. Le compte de production n'est branché qu'après validation de la connexion MAS, du chiffrement et de la vérification de l'appareil sur le compte de test (jalon 2), d'abord en lecture et sans `/admin`. Commits directement sur `main` tant que l'utilisateur est seul contributeur ; passer aux branches et pull requests si d'autres contributeurs arrivent.
 
-Mettre à jour ce fichier (commandes de build, lint, tests, architecture) dès qu'une stack est retenue.
+## Commandes
+
+Rust est géré par rustup (Homebrew, keg-only : `/opt/homebrew/opt/rustup/bin` dans le `PATH`) ; la version est épinglée par `rust-toolchain.toml`.
+
+```sh
+cargo build                                   # tout l'espace de travail
+cargo test                                    # tous les tests
+cargo test -p engine une_reponse_tardive      # un test (filtre sur le nom)
+cargo clippy --all-targets -- -D warnings     # lint, doit être propre
+cargo fmt --all                               # formatage
+cargo run -p tui                              # maquette du jalon 1
+cargo run -p tui -- --open 'room/!salon-a:fictif/thread/$ev2'   # ouvrir une cible
+```
+
+**Tester l'interface sans déranger l'utilisateur** (depuis un onglet Rex) : lancer la maquette dans un bloc Rex en arrière-plan, la piloter et lire l'écran :
+
+```sh
+R="$REX_BIN_DIR/rex"
+"$R" run --focus=false --label maquette-test --shell=none -- "$PWD/target/debug/tui"
+"$R" send-key -b maquette-test tab f5 n        # touches
+"$R" send -b maquette-test "texte"             # texte exact (accents)
+"$R" capture -b maquette-test --trim           # écran
+"$R" send-key -b maquette-test q               # quitter (ferme la fenêtre)
+```
+
+`o` / `O` dans la maquette créent de vraies fenêtres Rex et prennent le focus : rendre le focus à la fenêtre de l'utilisateur ensuite (`"$R" focus <window_id>`).
+
+## Architecture du code
+
+- `crates/engine` : état (salons, fils, lu/non-lu par salon et par fil, brouillons par cible) et adresses `room/<id>[/thread/<id>]`. Aucune notion de terminal ni de Rex. `demo.rs` fournit les données fictives du jalon 1. Toute vue passe par ses commandes (`send`, `mark_read`, `set_draft`) ; `revision()` augmente à chaque changement.
+- `crates/rex-adapter` : seul endroit qui connaît Rex (nom de fenêtre `mx:<adresse>`, ouverture qui sélectionne la fenêtre existante). Appelle `$REX_BIN_DIR/rex`, jamais `rex` du `PATH`.
+- `crates/tui` : interface ratatui. `app.rs` = état propre à la vue (sélection, fils dépliés, défilement ancré sur la ligne du haut pour que rien ne bouge quand le contenu change ailleurs) ; `ui.rs` = rendu et calcul du défilement ; `main.rs` = boucle sans minuterie (on ne redessine qu'après un événement, pour ne pas déclencher l'avertissement « contenu non vu » de Rex).
+- Lu/non-lu : est lu ce qui a été affiché (`App::mark_visible` après chaque rendu) ; un fil replié reste non lu. Les messages lus pendant la visite gardent la marque « nouveau » jusqu'au changement de salon.
+- **Limite connue du jalon 1** : chaque onglet Rex est un processus avec son propre moteur fictif ; l'état n'est pas encore partagé (étape suivante : moteur unique joint par socket Unix).
 
 ## Produit visé (résumé)
 

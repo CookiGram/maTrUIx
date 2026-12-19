@@ -4,7 +4,7 @@ Client Matrix pour le terminal [Rex](https://terminaltrove.com/terminals/rex-ter
 
 ## État
 
-**Spécification en cours de validation, pas encore de code.** La V1 vise un seul utilisateur, dans Rex uniquement, sur un serveur Synapse avec authentification MAS. Une vue Web, autre vue du même moteur, est prévue en V2.
+**Jalon 1 en cours : maquette fictive dans Rex** (deux salons fictifs, sans serveur ni compte ; `cargo run -p tui`). La V1 vise un seul utilisateur, dans Rex uniquement, sur un serveur Synapse avec authentification MAS. Une vue Web, autre vue du même moteur, est prévue en V2.
 
 Tout est décrit dans le [cahier des charges](CAHIER-DES-CHARGES.md).
 

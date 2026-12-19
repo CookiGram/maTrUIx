@@ -1,0 +1,11 @@
+[package]
+name = "rex-adapter"
+description = "Tout ce qui est propre au terminal Rex : onglets, ouverture d'une adresse."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+engine.workspace = true
+serde_json.workspace = true
