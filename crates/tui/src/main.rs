@@ -27,12 +27,41 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut terminal = ratatui::init();
     // Détecte le protocole d'image du terminal (kitty dans Rex), sinon demi-blocs.
     let picker = Picker::from_query_stdio().unwrap_or_else(|_| Picker::halfblocks());
+    let title = open.clone();
     let mut app = App::new(open, avatars::Avatars::load(&picker));
     execute!(stdout(), EnableMouseCapture)?;
+    // Titre de l'onglet (sauvegardé puis restauré) et couleur de fond par défaut
+    // du terminal, pour que la marge de la fenêtre Rex prenne la couleur de l'appli.
+    let title = ui::window_title(&app, title.as_ref());
+    set_window_look(&title);
     let result = run(&mut terminal, &mut app);
+    restore_window_look();
     let _ = execute!(stdout(), DisableMouseCapture);
     ratatui::restore();
     result.map_err(Into::into)
+}
+
+/// XTWINOPS 22 sauvegarde le titre, OSC 2 le change, OSC 11 change le fond par défaut.
+fn set_window_look(title: &str) {
+    use std::io::Write;
+    let (r, g, b) = match ui::theme::APP_BG {
+        ratatui::style::Color::Rgb(r, g, b) => (r, g, b),
+        _ => (0, 0, 0),
+    };
+    let mut out = stdout();
+    let _ = write!(
+        out,
+        "\x1b[22;0t\x1b]2;{title}\x1b\\\x1b]11;rgb:{r:02x}/{g:02x}/{b:02x}\x1b\\"
+    );
+    let _ = out.flush();
+}
+
+/// OSC 111 rend le fond d'origine, XTWINOPS 23 le titre d'origine.
+fn restore_window_look() {
+    use std::io::Write;
+    let mut out = stdout();
+    let _ = write!(out, "\x1b]111\x1b\\\x1b[23;0t");
+    let _ = out.flush();
 }
 
 fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Option<Target>, String> {

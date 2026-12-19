@@ -35,7 +35,6 @@ pub mod theme {
     pub const CARD_BG_SEL: Color = Color::Rgb(52, 70, 104);
     pub const THREAD_BG: Color = Color::Rgb(28, 35, 54);
     pub const PANEL_SEL: Color = Color::Rgb(36, 52, 92);
-    pub const KEY_BG: Color = Color::Rgb(58, 62, 76);
 }
 
 const PALETTE: [Color; 6] = [
@@ -204,6 +203,44 @@ fn panel(title: String, focused: bool, bg: Color) -> Block<'static> {
             title,
             Style::new().add_modifier(Modifier::BOLD),
         ))
+}
+
+/// Pastille emoji proche d'une couleur de la palette : un titre d'onglet ne peut
+/// pas porter d'image (Rex ignore OSC 1), seulement du texte.
+fn color_badge(color: Color) -> &'static str {
+    match PALETTE.iter().position(|c| *c == color) {
+        Some(0) => "🟦",
+        Some(1) => "🟥",
+        Some(2) => "🟩",
+        Some(3) => "🟪",
+        Some(4) => "🟧",
+        Some(5) => "🩵",
+        _ => "⬜",
+    }
+}
+
+/// Titre de l'onglet Rex : le cochon pour la fenêtre principale ; pour un onglet
+/// ouvert sur une cible, la pastille du salon et son nom, ou le fil.
+pub fn window_title(app: &App, target: Option<&Target>) -> String {
+    let Some(target) = target else {
+        return String::from("🐷 maTrUIx");
+    };
+    let Some(room) = app.engine.room(target.room()) else {
+        return String::from("🐷 maTrUIx");
+    };
+    let badge = color_badge(room_color(&room.id));
+    match target {
+        Target::Room(_) => format!("{badge} {}", room.name),
+        Target::Thread(_, root) => {
+            let excerpt = room
+                .main()
+                .iter()
+                .find(|m| &m.id == root)
+                .map(|m| truncate(&m.body, 32))
+                .unwrap_or_default();
+            format!("🧵 {} › {excerpt}", room.name)
+        }
+    }
 }
 
 /// Couleur propre à un salon (celle de son avatar pour les salons fictifs).
@@ -428,8 +465,8 @@ fn key_hints(pairs: &[(&str, &str)]) -> Vec<Span<'static>> {
     let mut spans = Vec::new();
     for (key, label) in pairs {
         spans.push(Span::styled(
-            format!(" {key} "),
-            Style::new().bg(theme::KEY_BG).fg(Color::White),
+            format!(" {key}"),
+            Style::new().fg(theme::ACCENT).add_modifier(Modifier::BOLD),
         ));
         spans.push(Span::styled(
             format!(" {label}  "),
