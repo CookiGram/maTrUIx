@@ -32,7 +32,9 @@ use matrix_sdk::ruma::events::relation::Annotation;
 use matrix_sdk::ruma::events::relation::Thread;
 use matrix_sdk::ruma::events::room::MediaSource;
 use matrix_sdk::ruma::events::room::encrypted::Relation as EncryptedRelation;
-use matrix_sdk::ruma::events::room::message::{Relation, RoomMessageEventContent};
+use matrix_sdk::ruma::events::room::message::{
+    Relation, ReplacementMetadata, RoomMessageEventContent,
+};
 use matrix_sdk::ruma::events::room::redaction::SyncRoomRedactionEvent;
 use matrix_sdk::ruma::events::space::child::SpaceChildEventContent;
 use matrix_sdk::ruma::events::{
@@ -280,6 +282,15 @@ async fn run(
                 Command::Unreact { room, reaction } => {
                     unreact(&sender, &room, &reaction).await;
                 }
+                Command::Edit { room, target, body } => {
+                    edit_message(&sender, &room, &target, &body).await;
+                }
+                Command::Delete {
+                    room,
+                    target,
+                    author,
+                    reason,
+                } => delete_message(&sender, &room, &target, &author, &reason, &recovering).await,
                 _ => {}
             }
         }
@@ -354,7 +365,14 @@ async fn upsert_room(room: &Room, apply: &Apply) {
     if let Some(mxc) = room.avatar_url() {
         fetch_avatar(room.client(), id.0.clone(), mxc, Arc::clone(apply));
     }
-    apply(Box::new(move |e| e.upsert_room(id, &name, &topic)));
+    let moderator = match (room.client().user_id(), room.power_levels().await) {
+        (Some(me), Ok(levels)) => levels.user_can_redact_event_of_other(me),
+        _ => false,
+    };
+    apply(Box::new(move |e| {
+        e.upsert_room(id.clone(), &name, &topic);
+        e.set_moderator(&id, moderator);
+    }));
 }
 
 /// Chiffrement : sans téléchargement automatique de toute la sauvegarde ;
@@ -633,6 +651,78 @@ async fn unreact(client: &Client, room: &RoomId, reaction: &EventId) {
         return;
     };
     let _ = room.redact(&id, None, None).await;
+}
+
+/// Nouveau texte d'un de mes messages (remplacement Matrix, compatible Element).
+async fn edit_message(client: &Client, room: &RoomId, target: &EventId, body: &str) {
+    let (Some(room), Ok(target)) = (
+        joined(client, room),
+        OwnedEventId::try_from(target.0.as_str()),
+    ) else {
+        return;
+    };
+    let content = RoomMessageEventContent::text_plain(body)
+        .make_replacement(ReplacementMetadata::new(target, None));
+    let _ = room.send(content).await;
+}
+
+/// Suppression d'un message. Celle du message d'un autre (modération) est
+/// notée dans le journal local, sans le contenu du message.
+async fn delete_message(
+    client: &Client,
+    room: &RoomId,
+    target: &EventId,
+    author: &UserId,
+    reason: &str,
+    apply: &Apply,
+) {
+    let (Some(joined_room), Ok(id)) = (
+        joined(client, room),
+        OwnedEventId::try_from(target.0.as_str()),
+    ) else {
+        return;
+    };
+    let reason = Some(reason.trim()).filter(|r| !r.is_empty());
+    let result = joined_room.redact(&id, reason, None).await;
+    let mine = client.user_id().is_some_and(|me| me.as_str() == author.0);
+    if let Err(e) = &result {
+        let text = format!("Suppression refusée : {e}");
+        apply(Box::new(move |engine| engine.set_notice(&text)));
+    }
+    if !mine {
+        log_moderation(&format!(
+            "suppression {} salon={} message={} auteur={} motif={}",
+            if result.is_ok() { "faite" } else { "refusée" },
+            room.0,
+            target.0,
+            author.0,
+            if reason.is_some() { "oui" } else { "non" },
+        ));
+    }
+}
+
+/// Journal local des actions de modération (horodatées, sans contenu de
+/// message) : `~/Library/Application Support/matrix-terminal-client/moderation.log`.
+fn log_moderation(line: &str) {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let Some(home) = std::env::var_os("HOME") else {
+        return;
+    };
+    let path = PathBuf::from(home)
+        .join("Library/Application Support/matrix-terminal-client/moderation.log");
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .mode(0o600)
+        .open(path)
+    {
+        let _ = writeln!(file, "{stamp} {line}");
+    }
 }
 
 /// Accusé de lecture vers le serveur (visible des autres membres, comme dans

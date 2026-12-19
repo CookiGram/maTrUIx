@@ -65,6 +65,10 @@ pub struct Room {
     pub name: String,
     /// Sujet du salon (peut être vide).
     pub topic: String,
+    /// Mon niveau de pouvoir permet de supprimer les messages des autres
+    /// (modération du salon).
+    #[serde(default)]
+    pub moderator: bool,
     main: Vec<Message>,
     threads: HashMap<EventId, Vec<Message>>,
     /// Nombre de messages de la conversation principale déjà lus (préfixe).
@@ -86,6 +90,7 @@ impl Room {
             id,
             name,
             topic: String::new(),
+            moderator: false,
             main: Vec::new(),
             threads: HashMap::new(),
             read_main: 0,
@@ -255,6 +260,19 @@ pub enum Command {
         room: RoomId,
         reaction: EventId,
     },
+    /// Remplacer le texte d'un de mes messages.
+    Edit {
+        room: RoomId,
+        target: EventId,
+        body: String,
+    },
+    /// Supprimer un message (le mien, ou celui d'un autre en modération).
+    Delete {
+        room: RoomId,
+        target: EventId,
+        author: UserId,
+        reason: String,
+    },
 }
 
 /// Préfixe des réactions locales, pas encore revenues du serveur.
@@ -346,6 +364,17 @@ impl Engine {
             }
             Command::Unreact { room, reaction } => {
                 self.redact(room, reaction);
+                Ok(())
+            }
+            Command::Edit { room, target, body } => {
+                if self.edit(room, target, body) {
+                    Ok(())
+                } else {
+                    Err(EngineError::UnknownMessage(target.clone()))
+                }
+            }
+            Command::Delete { room, target, .. } => {
+                self.redact(room, target);
                 Ok(())
             }
         }
@@ -552,6 +581,16 @@ impl Engine {
             }
         }
         self.revision += 1;
+    }
+
+    /// Droit de supprimer les messages des autres dans ce salon.
+    pub fn set_moderator(&mut self, room: &RoomId, moderator: bool) {
+        if let Ok(room) = self.room_mut(room)
+            && room.moderator != moderator
+        {
+            room.moderator = moderator;
+            self.revision += 1;
+        }
     }
 
     /// Un événement venu du serveur, avec son identifiant et son heure. Ignoré

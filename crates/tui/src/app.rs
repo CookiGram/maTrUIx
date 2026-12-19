@@ -83,6 +83,19 @@ pub enum Backend {
     Local(Box<Host>),
 }
 
+/// Fenêtre de confirmation au-dessus de la conversation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Dialog {
+    /// Nouveau texte de mon message.
+    Edit { target: EventId, text: String },
+    /// Suppression, avec un motif facultatif (transmis par Matrix).
+    Delete {
+        target: EventId,
+        author: engine::UserId,
+        reason: String,
+    },
+}
+
 pub struct App {
     /// Copie locale de l'état du moteur (remplacée à chaque mise à jour).
     pub engine: Engine,
@@ -97,6 +110,8 @@ pub struct App {
     pub space: Option<RoomId>,
     /// Choix d'une réaction pour le message sélectionné (`+`).
     pub reacting: bool,
+    /// Modification ou suppression en cours de confirmation.
+    pub dialog: Option<Dialog>,
     /// Relié à un vrai serveur (sinon : maquette fictive, touches F5 et F6).
     pub live: bool,
     /// Fichier de configuration où garder les préférences (absent en maquette).
@@ -138,6 +153,7 @@ impl App {
             recovery: None,
             space: None,
             reacting: false,
+            dialog: None,
             avatars,
             style: TimelineStyle::default(),
         };
@@ -701,6 +717,98 @@ impl App {
         ui.follow = true;
         if matches!(&self.composer, Some(Target::Thread(_, root)) if root == &id) {
             self.composer = None;
+        }
+    }
+
+    /// `e` : modifier mon message choisi (texte prérempli).
+    pub fn start_edit(&mut self) {
+        let Some((target, _)) = self.selected_target() else {
+            return;
+        };
+        let me = self.engine.me().clone();
+        let Some(message) = self
+            .engine
+            .room(self.room_id())
+            .and_then(|r| r.find(&target))
+        else {
+            return;
+        };
+        if message.sender != me {
+            self.status = "On ne peut modifier que ses propres messages.".into();
+        } else if message.redacted {
+            self.status = "Message supprimé : rien à modifier.".into();
+        } else if message.pending {
+            self.status = "Message en cours d'envoi : réessaie dans un instant.".into();
+        } else {
+            self.dialog = Some(Dialog::Edit {
+                text: message.body.clone(),
+                target,
+            });
+        }
+    }
+
+    /// Suppr : supprimer mon message, ou celui d'un autre si je modère le salon.
+    pub fn start_delete(&mut self) {
+        let Some((target, _)) = self.selected_target() else {
+            return;
+        };
+        let me = self.engine.me().clone();
+        let Some(room) = self.engine.room(self.room_id()) else {
+            return;
+        };
+        let Some(message) = room.find(&target) else {
+            return;
+        };
+        if message.redacted {
+            self.status = "Message déjà supprimé.".into();
+        } else if message.sender != me && !room.moderator {
+            self.status =
+                "Supprimer le message d'un autre demande d'être modérateur du salon.".into();
+        } else {
+            self.dialog = Some(Dialog::Delete {
+                author: message.sender.clone(),
+                reason: String::new(),
+                target,
+            });
+        }
+    }
+
+    /// Entrée dans la fenêtre de modification ou de suppression.
+    pub fn dialog_submit(&mut self) {
+        let Some(dialog) = self.dialog.take() else {
+            return;
+        };
+        let room = self.room_id().clone();
+        match dialog {
+            Dialog::Edit { target, text } => {
+                let unchanged = self
+                    .engine
+                    .room(&room)
+                    .and_then(|r| r.find(&target))
+                    .is_some_and(|m| m.body == text);
+                if text.trim().is_empty() || unchanged {
+                    return;
+                }
+                self.act(Action::Engine(Command::Edit {
+                    room,
+                    target,
+                    body: text,
+                }));
+                self.status = "Message modifié.".into();
+            }
+            Dialog::Delete {
+                target,
+                author,
+                reason,
+            } => {
+                self.act(Action::Engine(Command::Delete {
+                    room,
+                    target,
+                    author,
+                    reason,
+                }));
+                self.status = "Message supprimé.".into();
+            }
         }
     }
 

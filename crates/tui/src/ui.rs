@@ -573,7 +573,76 @@ fn key_hints(pairs: &[(&str, &str)]) -> Vec<Span<'static>> {
 pub fn draw(frame: &mut Frame, app: &mut App) {
     draw_main(frame, app);
     draw_reactions(frame, app);
+    draw_dialog(frame, app);
     draw_recovery(frame, app);
+}
+
+/// Modification ou suppression : carte au centre.
+fn draw_dialog(frame: &mut Frame, app: &App) {
+    let Some(dialog) = &app.dialog else {
+        return;
+    };
+    let area = frame.area();
+    let width = area.width.saturating_sub(4).min(76);
+    let text_width = usize::from(width.saturating_sub(4)).max(10);
+    let (title, mut lines) = match dialog {
+        crate::app::Dialog::Edit { text, .. } => {
+            let mut lines: Vec<Line> = wrap(&format!("{text}▏"), text_width)
+                .into_iter()
+                .map(Line::raw)
+                .collect();
+            lines.push(Line::raw(""));
+            lines.push(Line::styled(
+                "Entrée enregistrer · Échap annuler",
+                Style::new().fg(theme::DIM),
+            ));
+            (" Modifier le message ", lines)
+        }
+        crate::app::Dialog::Delete { author, reason, .. } => {
+            let mine = author == app.engine.me();
+            let who = if mine {
+                "ton message".to_owned()
+            } else {
+                format!("le message de {}", app.engine.display_name(author))
+            };
+            (
+                " Supprimer ",
+                vec![
+                    Line::raw(format!("Supprimer {who} pour tout le monde ?")),
+                    Line::raw(""),
+                    Line::from(vec![
+                        Span::styled("Motif (facultatif) : ", Style::new().fg(theme::DIM)),
+                        Span::raw(format!("{reason}▏")),
+                    ]),
+                    Line::raw(""),
+                    Line::styled(
+                        "Entrée supprimer · Échap annuler",
+                        Style::new().fg(theme::DIM),
+                    ),
+                ],
+            )
+        }
+    };
+    let max_lines = usize::from(area.height.saturating_sub(4)).max(3);
+    if lines.len() > max_lines {
+        lines.drain(..lines.len() - max_lines);
+    }
+    let height = (lines.len() as u16 + 2).min(area.height);
+    let card = Rect::new(
+        area.x + (area.width - width) / 2,
+        area.y + area.height.saturating_sub(height) / 2,
+        width,
+        height,
+    );
+    frame.render_widget(ratatui::widgets::Clear, card);
+    let block = Block::bordered()
+        .border_type(BorderType::Rounded)
+        .title(title)
+        .border_style(Style::new().fg(theme::ACCENT))
+        .style(Style::new().bg(theme::CARD_BG));
+    let inner = block.inner(card);
+    frame.render_widget(block, card);
+    frame.render_widget(Paragraph::new(lines), inner);
 }
 
 /// Réactions proposées par `+`, choisies par leur chiffre.
@@ -874,6 +943,8 @@ fn draw_main(frame: &mut Frame, app: &mut App) {
         &[
             ("r", "répondre"),
             ("+", "réagir"),
+            ("e", "modifier"),
+            ("Suppr", "supprimer"),
             ("m", "fenêtre principale"),
             ("o", "salon en onglet"),
             ("ctrl+o", "sans basculer"),
@@ -885,6 +956,8 @@ fn draw_main(frame: &mut Frame, app: &mut App) {
             ("Entrée", "fil"),
             ("r", "répondre"),
             ("+", "réagir"),
+            ("e", "modifier"),
+            ("Suppr", "supprimer"),
             ("i", "écrire"),
             ("n", "fil non lu"),
             ("O", "fil en onglet"),
@@ -909,6 +982,8 @@ fn draw_main(frame: &mut Frame, app: &mut App) {
                 ("Entrée", "fil"),
                 ("r", "répondre"),
                 ("+", "réagir"),
+                ("e", "modifier"),
+                ("Suppr", "supprimer"),
                 ("i", "écrire"),
                 ("n", "fil non lu"),
                 ("b", "retour"),
@@ -1097,6 +1172,63 @@ mod tests_rooms {
         app.move_selection(-1);
         assert_eq!(app.selected_reply(), None);
         assert_eq!(app.room_ui().selected, i);
+    }
+
+    #[test]
+    fn modifier_mon_message_et_supprimer_selon_les_droits() {
+        let mut app = app();
+        // Un de mes messages (la maquette en a un dans l'un des salons).
+        let me = app.engine.me().clone();
+        let (r, i) = (0..app.rooms.len())
+            .find_map(|r| {
+                let room = app.engine.room(&app.rooms[r])?;
+                let i = room.main().iter().position(|m| m.sender == me)?;
+                Some((r, i))
+            })
+            .expect("un message à moi dans la maquette");
+        app.select_room(r);
+        app.move_selection(-1000);
+        app.move_selection(i as isize);
+        let before = app.engine.room(app.room_id()).unwrap().main()[i]
+            .body
+            .clone();
+        app.start_edit();
+        if let Some(crate::app::Dialog::Edit { text, .. }) = &mut app.dialog {
+            text.push_str(" (corrigé)");
+        } else {
+            panic!("pas de fenêtre de modification : {}", app.status);
+        }
+        app.dialog_submit();
+        let room = app.engine.room(app.room_id()).unwrap();
+        let mine = &room.main()[i];
+        assert_eq!(mine.body, format!("{before} (corrigé)"));
+        assert!(mine.edited);
+
+        // Message d'un autre, sans droit de modération : refusé.
+        let other = room.main().iter().position(|m| m.sender != me).unwrap();
+        app.move_selection(-1000);
+        app.move_selection(other as isize);
+        app.start_delete();
+        assert!(app.dialog.is_none());
+        assert!(app.status.contains("modérateur"));
+        // Avec le droit : confirmé, puis supprimé.
+        let id = app.room_id().clone();
+        app.engine.set_moderator(&id, true);
+        app.start_delete();
+        assert!(matches!(
+            app.dialog,
+            Some(crate::app::Dialog::Delete { .. })
+        ));
+        app.dialog_submit();
+        let (target, _) = app.selected_target().unwrap();
+        assert!(
+            app.engine
+                .room(&id)
+                .unwrap()
+                .find(&target)
+                .unwrap()
+                .redacted
+        );
     }
 
     #[test]

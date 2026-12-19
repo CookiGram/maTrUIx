@@ -397,6 +397,22 @@ fn handle_key(app: &mut App, key: KeyEvent) {
         }
         return;
     }
+    if let Some(dialog) = &mut app.dialog {
+        let text = match dialog {
+            app::Dialog::Edit { text, .. } => text,
+            app::Dialog::Delete { reason, .. } => reason,
+        };
+        match key.code {
+            KeyCode::Enter => app.dialog_submit(),
+            KeyCode::Esc => app.dialog = None,
+            KeyCode::Backspace => {
+                text.pop();
+            }
+            KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) => text.push(c),
+            _ => {}
+        }
+        return;
+    }
     if app.reacting {
         match key.code {
             KeyCode::Char(c @ '1'..='8') => {
@@ -471,6 +487,8 @@ fn handle_key(app: &mut App, key: KeyEvent) {
                 KeyCode::Enter | KeyCode::Char(' ') => app.toggle_thread(),
                 KeyCode::Char('r') => app.start_reply(),
                 KeyCode::Char('+') => app.start_react(),
+                KeyCode::Char('e') => app.start_edit(),
+                KeyCode::Delete => app.start_delete(),
                 KeyCode::Char('i') => app.start_room_message(),
                 KeyCode::Char('n') => app.next_unread_thread(),
                 KeyCode::Char('b') => app.go_back(),
