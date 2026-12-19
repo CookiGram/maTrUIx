@@ -547,7 +547,53 @@ fn key_hints(pairs: &[(&str, &str)]) -> Vec<Span<'static>> {
     spans
 }
 
+/// Dessine la fenêtre, puis la saisie de la clé de récupération par-dessus.
 pub fn draw(frame: &mut Frame, app: &mut App) {
+    draw_main(frame, app);
+    draw_recovery(frame, app);
+}
+
+/// Saisie de la clé de récupération : carte au centre, texte masqué.
+fn draw_recovery(frame: &mut Frame, app: &App) {
+    let Some(key) = &app.recovery else {
+        return;
+    };
+    let area = frame.area();
+    let width = area.width.saturating_sub(4).min(70);
+    let height = 9.min(area.height);
+    let card = Rect::new(
+        area.x + (area.width - width) / 2,
+        area.y + area.height.saturating_sub(height) / 2,
+        width,
+        height,
+    );
+    frame.render_widget(ratatui::widgets::Clear, card);
+    let block = Block::bordered()
+        .border_type(BorderType::Rounded)
+        .title(" 🔒 Vérifier cet appareil ")
+        .border_style(Style::new().fg(theme::ACCENT))
+        .style(Style::new().bg(theme::CARD_BG));
+    let inner = block.inner(card);
+    frame.render_widget(block, card);
+    let dots = "•".repeat(key.chars().filter(|c| !c.is_whitespace()).count());
+    let lines = vec![
+        Line::raw("Colle ta clé de récupération (celle donnée par Element)"),
+        Line::raw("ou tape ta phrase de récupération."),
+        Line::raw(""),
+        Line::from(vec![
+            Span::styled(" Clé : ", Style::new().fg(theme::DIM)),
+            Span::raw(format!("{dots}▏")),
+        ]),
+        Line::raw(""),
+        Line::styled(
+            "Entrée valider · Échap annuler · la clé n'est pas gardée",
+            Style::new().fg(theme::DIM),
+        ),
+    ];
+    frame.render_widget(Paragraph::new(lines), inner);
+}
+
+fn draw_main(frame: &mut Frame, app: &mut App) {
     // Fond de toute la fenêtre, au lieu du noir du terminal.
     frame.render_widget(
         Block::new().style(Style::new().bg(theme::APP_BG)),
@@ -808,6 +854,11 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     if !app.engine.notice().is_empty() {
         footer_spans.push(Span::styled(
             format!(" {}  ", app.engine.notice()),
+            Style::new().fg(theme::UNREAD),
+        ));
+    } else if app.engine.encryption() == engine::Encryption::Unverified {
+        footer_spans.push(Span::styled(
+            " 🔒 Appareil non vérifié · V : clé de récupération  ",
             Style::new().fg(theme::UNREAD),
         ));
     }

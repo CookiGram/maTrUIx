@@ -13,13 +13,14 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use config::Config;
-use engine::{Command, Engine, EventId, Message, RoomId, Target, UserId};
+use engine::{Command, Encryption, Engine, EventId, Message, RoomId, Target, UserId};
 use matrix_sdk::authentication::oauth::OAuthSession;
 use matrix_sdk::authentication::oauth::registration::{
     ApplicationType, ClientMetadata, Localized, OAuthGrantType,
 };
 use matrix_sdk::config::SyncSettings;
 use matrix_sdk::deserialized_responses::TimelineEvent;
+use matrix_sdk::encryption::{BackupDownloadStrategy, EncryptionSettings};
 use matrix_sdk::media::{MediaFormat, MediaRequestParameters, MediaThumbnailSettings};
 use matrix_sdk::room::MessagesOptions;
 use matrix_sdk::ruma::events::relation::Thread;
@@ -107,6 +108,7 @@ pub fn login(
             .homeserver_url(&config.server.homeserver)
             .sqlite_store(&dir, Some(&passphrase))
             .handle_refresh_tokens()
+            .with_encryption_settings(encryption_settings())
             .build()
             .await
             .map_err(|e| format!("serveur : {e}"))?;
@@ -198,6 +200,7 @@ async fn run(
         // Jetons d'accès MAS de courte durée : renouvelés automatiquement ;
         // la nouvelle session est gardée dans le Trousseau (voir plus bas).
         .handle_refresh_tokens()
+        .with_encryption_settings(encryption_settings())
         .build()
         .await
         .map_err(|e| e.to_string())?;
@@ -251,13 +254,19 @@ async fn run(
     }
     while loads.join_next().await.is_some() {}
     apply(Box::new(|e| e.set_notice("")));
+    report_encryption(&client, &apply).await;
 
-    // Envois des fenêtres vers le serveur.
+    // Envois des fenêtres vers le serveur ; clé de récupération du chiffrement.
     let sender = client.clone();
+    let recovering = Arc::clone(&apply);
     tokio::spawn(async move {
         while let Some(command) = outbox.recv().await {
-            if let Command::Send { target, body } = command {
-                let _ = send(&sender, &target, &body).await;
+            match command {
+                Command::Send { target, body } => {
+                    let _ = send(&sender, &target, &body).await;
+                }
+                Command::Recover { key } => recover(&sender, key.0, &recovering).await,
+                _ => {}
             }
         }
     });
@@ -271,7 +280,7 @@ async fn run(
             let apply = Arc::clone(&apply);
             async move {
                 for (room_id, update) in response.rooms.joined {
-                    let Some(room) = client.get_room(&room_id) else {
+                    let Some(room) = client.get_room(&room_id).filter(|r| !r.is_space()) else {
                         continue;
                     };
                     upsert_room(&room, &apply).await;
@@ -287,6 +296,11 @@ async fn run(
 }
 
 async fn upsert_room(room: &Room, apply: &Apply) {
+    // Les espaces (groupes de salons) n'ont pas de messages : pas encore gérés,
+    // donc pas dans la liste des conversations.
+    if room.is_space() {
+        return;
+    }
     let id = RoomId(room.room_id().to_string());
     let name = room
         .display_name()
@@ -298,6 +312,62 @@ async fn upsert_room(room: &Room, apply: &Apply) {
         fetch_avatar(room.client(), id.0.clone(), mxc, Arc::clone(apply));
     }
     apply(Box::new(move |e| e.upsert_room(id, &name, &topic)));
+}
+
+/// Chiffrement : sans téléchargement automatique de toute la sauvegarde ;
+/// une clé manquante y est cherchée quand un message n'a pas pu être déchiffré.
+fn encryption_settings() -> EncryptionSettings {
+    EncryptionSettings {
+        auto_enable_cross_signing: false,
+        backup_download_strategy: BackupDownloadStrategy::AfterDecryptionFailure,
+        auto_enable_backups: false,
+    }
+}
+
+/// Dit aux fenêtres si cet appareil est vérifié (signé par l'identité du compte).
+async fn report_encryption(client: &Client, apply: &Apply) {
+    let verified = match client.encryption().get_own_device().await {
+        Ok(Some(device)) => device.is_cross_signed_by_owner(),
+        _ => false,
+    };
+    let state = if verified {
+        Encryption::Verified
+    } else {
+        Encryption::Unverified
+    };
+    apply(Box::new(move |e| e.set_encryption(state)));
+}
+
+/// Clé de récupération (celle d'Element) : ouvre le stockage des secrets,
+/// importe les clés de signature croisée et de sauvegarde (l'appareil devient
+/// vérifié), télécharge les clés de chaque salon puis recharge les historiques,
+/// déchiffrés. La clé n'est ni gardée ni affichée.
+async fn recover(client: &Client, key: String, apply: &Apply) {
+    apply(Box::new(|e| {
+        e.set_notice("Vérification de la clé de récupération…")
+    }));
+    if let Err(e) = client.encryption().recovery().recover(key.trim()).await {
+        let text = format!("Clé de récupération refusée : {e}");
+        apply(Box::new(move |engine| engine.set_notice(&text)));
+        return;
+    }
+    report_encryption(client, apply).await;
+    apply(Box::new(|e| {
+        e.set_notice("Appareil vérifié : déchiffrement des messages…")
+    }));
+    let mut loads = tokio::task::JoinSet::new();
+    for room in client.joined_rooms() {
+        let apply = Arc::clone(apply);
+        let backups = client.encryption().backups();
+        loads.spawn(async move {
+            let _ = backups.download_room_keys_for_room(room.room_id()).await;
+            load_room(&room, &apply).await;
+        });
+    }
+    while loads.join_next().await.is_some() {}
+    apply(Box::new(|e| {
+        e.set_notice("Appareil vérifié : messages chiffrés lisibles.")
+    }));
 }
 
 /// Vignettes déjà demandées (une seule fois par personne ou salon et par image).
@@ -371,6 +441,9 @@ fn write_private(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
 }
 
 async fn load_room(room: &Room, apply: &Apply) {
+    if room.is_space() {
+        return;
+    }
     upsert_room(room, apply).await;
     let mut options = MessagesOptions::backward();
     options.limit = UInt::from(HISTORY);
@@ -450,8 +523,7 @@ fn decode(event: &TimelineEvent) -> Option<(Message, Option<EventId>)> {
                 _ => None,
             };
             (
-                "🔒 Message chiffré, illisible sur ce nouvel appareil (vérification à venir)"
-                    .to_owned(),
+                "🔒 Message chiffré illisible : vérifie cet appareil (touche V)".to_owned(),
                 root,
             )
         }

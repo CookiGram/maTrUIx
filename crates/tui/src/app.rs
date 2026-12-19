@@ -88,6 +88,8 @@ pub struct App {
     /// Recherche de conversation en cours (`/`) : texte tapé, et rang de la
     /// conversation choisie parmi celles qui correspondent.
     pub search: Option<(String, usize)>,
+    /// Saisie de la clé de récupération du chiffrement (jamais gardée ailleurs).
+    pub recovery: Option<String>,
     /// Relié à un vrai serveur (sinon : maquette fictive, touches F5 et F6).
     pub live: bool,
     /// Fichier de configuration où garder les préférences (absent en maquette).
@@ -126,6 +128,7 @@ impl App {
             live: false,
             config_path: None,
             search: None,
+            recovery: None,
             avatars,
             style: TimelineStyle::default(),
         };
@@ -236,6 +239,23 @@ impl App {
             Some((_, pick)) => Some(*pick),
             None => (!self.rooms.is_empty()).then_some(self.current),
         }
+    }
+
+    pub fn start_recovery(&mut self) {
+        self.recovery = Some(String::new());
+    }
+
+    /// Envoie la clé au moteur (qui la passe au serveur sans la garder).
+    pub fn recovery_submit(&mut self) {
+        let Some(key) = self.recovery.take() else {
+            return;
+        };
+        if key.trim().is_empty() {
+            return;
+        }
+        self.act(Action::Engine(Command::Recover {
+            key: engine::Secret(key),
+        }));
     }
 
     pub fn start_search(&mut self) {

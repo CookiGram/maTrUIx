@@ -134,7 +134,13 @@ impl Avatars {
     /// carré arrondi (salon), comme les avatars de la maquette.
     fn prepare_file(&self, file: &str, round: bool, size: AvatarSize) -> Option<Protocol> {
         let picker = self.picker.as_ref()?;
-        let image = image::open(file).ok()?;
+        // Fichier du cache sans extension : format reconnu au contenu.
+        let image = image::ImageReader::open(file)
+            .ok()?
+            .with_guessed_format()
+            .ok()?
+            .decode()
+            .ok()?;
         let side = image.width().min(image.height());
         let mut image = image
             .crop_imm(
@@ -185,4 +191,28 @@ pub fn room_key(room: &RoomId) -> String {
 pub fn local_part(id: &str) -> String {
     let id = id.trim_start_matches(['@', '!', '#']);
     id.split(':').next().unwrap_or(id).to_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn vignette_du_cache_sans_extension() {
+        let dir = std::env::temp_dir().join(format!("mx-avatar-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("serveur_AbCdEf");
+        std::fs::write(&file, ASSETS[0].1).unwrap();
+        let avatars = Avatars {
+            picker: Some(Picker::halfblocks()),
+            ..Avatars::default()
+        };
+        let path = file.to_string_lossy();
+        assert!(
+            avatars
+                .prepare_file(&path, true, AvatarSize::Large)
+                .is_some()
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

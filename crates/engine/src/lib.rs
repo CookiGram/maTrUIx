@@ -163,9 +163,46 @@ impl std::error::Error for EngineError {}
 /// travers la socket du moteur partagé.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Command {
-    SetDraft { target: Target, text: String },
-    Send { target: Target, body: String },
-    MarkRead { target: Target, up_to: EventId },
+    SetDraft {
+        target: Target,
+        text: String,
+    },
+    Send {
+        target: Target,
+        body: String,
+    },
+    MarkRead {
+        target: Target,
+        up_to: EventId,
+    },
+    /// Clé (ou phrase) de récupération du chiffrement, pour le serveur
+    /// seulement : le moteur ne la garde pas.
+    Recover {
+        key: Secret,
+    },
+}
+
+/// Texte secret : jamais affiché par `Debug`, jamais gardé dans l'état.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct Secret(pub String);
+
+impl std::fmt::Debug for Secret {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Secret(…)")
+    }
+}
+
+/// Cet appareil peut-il lire les messages chiffrés ?
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Encryption {
+    /// Pas encore connu (maquette, ou synchronisation en cours).
+    #[default]
+    Unknown,
+    /// Appareil vérifié : clés de chiffrement et sauvegarde accessibles.
+    Verified,
+    /// Nouvel appareil non vérifié : les messages chiffrés restent illisibles.
+    Unverified,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -180,6 +217,8 @@ pub struct Engine {
     /// État de la liaison avec le serveur, à afficher (vide : tout va bien).
     #[serde(default)]
     notice: String,
+    #[serde(default)]
+    encryption: Encryption,
     /// Compteur des messages reçus ou envoyés (voir `Room::recent`).
     #[serde(default)]
     activity_seq: u64,
@@ -200,6 +239,7 @@ impl Engine {
             avatars: HashMap::new(),
             activity_seq: 0,
             notice: String::new(),
+            encryption: Encryption::Unknown,
             next_event: 1,
             minute: 9 * 60,
             revision: 0,
@@ -215,6 +255,7 @@ impl Engine {
             }
             Command::Send { target, body } => self.send(target, body).map(|_| ()),
             Command::MarkRead { target, up_to } => self.mark_read(target, up_to),
+            Command::Recover { .. } => Ok(()),
         }
     }
 
@@ -241,6 +282,17 @@ impl Engine {
     /// vide quand tout va bien.
     pub fn notice(&self) -> &str {
         &self.notice
+    }
+
+    pub fn encryption(&self) -> Encryption {
+        self.encryption
+    }
+
+    pub fn set_encryption(&mut self, encryption: Encryption) {
+        if self.encryption != encryption {
+            self.encryption = encryption;
+            self.revision += 1;
+        }
     }
 
     pub fn set_notice(&mut self, notice: &str) {
@@ -419,7 +471,13 @@ impl Engine {
         self.activity_seq += 1;
         let seq = self.activity_seq;
         let room = self.room_mut(room)?;
-        if room.find_mut(&event.id).is_some() {
+        if let Some(known) = room.find_mut(&event.id) {
+            // Déjà là : seul son texte peut changer (message déchiffré après
+            // récupération des clés).
+            if known.body != event.body && !known.pending {
+                known.body = event.body;
+                self.revision += 1;
+            }
             return Ok(());
         }
         let root = thread_root.filter(|r| room.main_index(r).is_some());
@@ -641,6 +699,13 @@ mod tests {
         e.receive_event(&room, msg("$a", &bob, "racine"), None)
             .unwrap();
         assert_eq!(e.room(&room).unwrap().main().len(), 1);
+        // Le même message, déchiffré plus tard : son texte est remplacé.
+        e.receive_event(&room, msg("$a", &bob, "racine (déchiffrée)"), None)
+            .unwrap();
+        assert_eq!(e.room(&room).unwrap().main().len(), 1);
+        assert_eq!(e.room(&room).unwrap().main()[0].body, "racine (déchiffrée)");
+        e.receive_event(&room, msg("$a", &bob, "racine"), None)
+            .unwrap();
         // Réponse dont la racine n'est pas chargée : dans la conversation principale.
         e.receive_event(
             &room,
@@ -663,5 +728,17 @@ mod tests {
         assert_eq!(thread.len(), 1);
         assert_eq!(thread[0].id, EventId("$c".into()));
         assert!(!thread[0].pending);
+    }
+
+    #[test]
+    fn la_cle_de_recuperation_ne_s_affiche_ni_ne_se_garde() {
+        let command = Command::Recover {
+            key: Secret("EsTj abcd efgh".into()),
+        };
+        assert!(!format!("{command:?}").contains("EsTj"));
+        let mut e = Engine::new(UserId("@moi:test".into()), "Moi");
+        let before = serde_json::to_string(&e).unwrap();
+        e.apply(&command).unwrap();
+        assert_eq!(serde_json::to_string(&e).unwrap(), before);
     }
 }

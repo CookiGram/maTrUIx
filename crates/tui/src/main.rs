@@ -396,6 +396,18 @@ fn handle_key(app: &mut App, key: KeyEvent) {
         }
         return;
     }
+    if let Some(text) = &mut app.recovery {
+        match key.code {
+            KeyCode::Enter => app.recovery_submit(),
+            KeyCode::Esc => app.recovery = None,
+            KeyCode::Backspace => {
+                text.pop();
+            }
+            KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) => text.push(c),
+            _ => {}
+        }
+        return;
+    }
     if app.search.is_some() {
         match key.code {
             KeyCode::Enter => app.search_open(),
@@ -415,6 +427,7 @@ fn handle_key(app: &mut App, key: KeyEvent) {
     match key.code {
         KeyCode::Char('q') => app.quit = true,
         KeyCode::Char('/') if app.pinned.is_none() => app.start_search(),
+        KeyCode::Char('V') if app.live => app.start_recovery(),
         KeyCode::Tab => app.toggle_focus(),
         KeyCode::F(5) if !app.live => app.demo_late_reply(),
         KeyCode::F(6) if !app.live => app.demo_new_message(),
