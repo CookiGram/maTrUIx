@@ -8,6 +8,7 @@ mod avatars;
 mod cards;
 mod splash;
 mod ui;
+mod wizard;
 
 use std::io::stdout;
 use std::sync::mpsc;
@@ -60,6 +61,30 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     let picker =
         Picker::from_query_stdio_with_options(options).unwrap_or_else(|_| Picker::halfblocks());
+    // Première connexion : sans fichier de configuration, la fenêtre principale
+    // lance l'assistant, qui l'écrit. Fichier présent : pas d'assistant.
+    let mut setup_note = None;
+    if open.is_none() {
+        let path = config::path()?;
+        match config::load(&path) {
+            Ok(Some(_)) => {}
+            Ok(None) => match wizard::run(&mut terminal, &path)? {
+                wizard::Outcome::Saved(config) => {
+                    setup_note = Some(format!(
+                        "Serveur {} enregistré dans {}. Connexion SSO : prochaine étape.",
+                        config.server.name,
+                        path.display()
+                    ));
+                }
+                wizard::Outcome::Quit => {
+                    ratatui::restore();
+                    return Ok(());
+                }
+            },
+            Err(e) => setup_note = Some(format!("Configuration illisible : {e}")),
+        }
+    }
+
     // Écran d'ouverture (fenêtre principale seulement) : le cochon s'affiche tout
     // de suite, le chargement se fait derrière, puis la pluie révèle l'interface.
     let splash = if open.is_none() {
@@ -94,6 +119,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut app = App::new(engine, backend, open, avatars::Avatars::load(&picker));
     if let Some(warning) = warning {
         app.status = warning;
+    }
+    if let Some(note) = setup_note {
+        app.status = note;
     }
     // Questions au terminal avant de lancer le fil qui lit les touches : ce fil
     // garderait la lecture et la question attendrait sa limite (2 s, écran figé).

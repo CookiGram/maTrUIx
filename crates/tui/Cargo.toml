@@ -9,6 +9,8 @@ publish.workspace = true
 [dependencies]
 engine.workspace = true
 link.workspace = true
+config.workspace = true
+session.workspace = true
 rex-adapter.workspace = true
 ratatui.workspace = true
 ratatui-image.workspace = true

@@ -1,0 +1,136 @@
+//! Configuration locale du client : un fichier TOML écrit par l'assistant de
+//! première connexion, puis relu à chaque lancement.
+//!
+//! Emplacement : `$MX_CONFIG`, sinon `~/.config/matrix-terminal-client/config.toml`
+//! (dossier 0700, fichier 0600). Aucun secret n'y est écrit : la session Matrix
+//! ira dans le Trousseau macOS.
+
+use std::fs;
+use std::io::Write;
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+/// Page publique du client, demandée par MAS à l'enregistrement d'un client.
+pub const DEFAULT_PUBLIC_PAGE: &str = "https://github.com/PierreCsn/matrix-terminal-client";
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Config {
+    pub server: Server,
+    pub client: Client,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Server {
+    /// Ce qui a été saisi : nom du serveur (`exemple.org`) ou adresse.
+    pub name: String,
+    /// Adresse du homeserver, trouvée par la découverte (`.well-known`).
+    pub homeserver: String,
+    /// Émetteur OAuth 2.0 (MAS) : la connexion passe par lui, dans le navigateur.
+    pub issuer: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Client {
+    /// Page HTTPS publique qui présente le client (exigée par MAS).
+    pub public_page: String,
+}
+
+#[derive(Debug)]
+pub enum Error {
+    NoHome,
+    Io(PathBuf, std::io::Error),
+    Parse(PathBuf, String),
+}
+
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Error::NoHome => write!(f, "dossier personnel introuvable (HOME)"),
+            Error::Io(p, e) => write!(f, "{} : {e}", p.display()),
+            Error::Parse(p, e) => write!(f, "{} illisible : {e}", p.display()),
+        }
+    }
+}
+
+impl std::error::Error for Error {}
+
+pub fn path() -> Result<PathBuf, Error> {
+    if let Some(p) = std::env::var_os("MX_CONFIG").filter(|p| !p.is_empty()) {
+        return Ok(PathBuf::from(p));
+    }
+    let home = std::env::var_os("HOME")
+        .filter(|h| !h.is_empty())
+        .ok_or(Error::NoHome)?;
+    Ok(PathBuf::from(home).join(".config/matrix-terminal-client/config.toml"))
+}
+
+/// Lit la configuration ; `None` si le fichier n'existe pas encore.
+pub fn load(path: &Path) -> Result<Option<Config>, Error> {
+    match fs::read_to_string(path) {
+        Ok(text) => toml::from_str(&text)
+            .map(Some)
+            .map_err(|e| Error::Parse(path.to_owned(), e.message().to_owned())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(Error::Io(path.to_owned(), e)),
+    }
+}
+
+/// Écrit la configuration (fichier temporaire puis renommage), lisible par
+/// l'utilisateur seul.
+pub fn save(path: &Path, config: &Config) -> Result<(), Error> {
+    let io = |e| Error::Io(path.to_owned(), e);
+    if let Some(dir) = path.parent() {
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(dir)
+            .map_err(io)?;
+    }
+    let body =
+        toml::to_string_pretty(config).map_err(|e| Error::Parse(path.to_owned(), e.to_string()))?;
+    let text = format!(
+        "# Configuration du client Matrix pour Rex, écrite par l'assistant de première connexion.\n\
+         # Supprimer ce fichier relance l'assistant. Aucun secret ici : la session va dans le Trousseau.\n\n{body}"
+    );
+    let tmp = path.with_extension("toml.tmp");
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(&tmp)
+        .map_err(io)?;
+    file.write_all(text.as_bytes()).map_err(io)?;
+    file.sync_all().map_err(io)?;
+    fs::rename(&tmp, path).map_err(io)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ecrire_puis_relire() {
+        let dir = std::env::temp_dir().join(format!("mx-config-test-{}", std::process::id()));
+        let path = dir.join("sous/config.toml");
+        assert!(load(&path).unwrap().is_none());
+        let config = Config {
+            server: Server {
+                name: "exemple.org".into(),
+                homeserver: "https://matrix.exemple.org/".into(),
+                issuer: "https://auth.exemple.org/".into(),
+            },
+            client: Client {
+                public_page: DEFAULT_PUBLIC_PAGE.into(),
+            },
+        };
+        save(&path, &config).unwrap();
+        assert_eq!(load(&path).unwrap(), Some(config));
+        let mode = fs::metadata(&path).unwrap().permissions();
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(mode.mode() & 0o777, 0o600);
+        let _ = fs::remove_dir_all(dir);
+    }
+}

@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/engine", "crates/link", "crates/tui", "crates/rex-adapter"]
+members = ["crates/config", "crates/engine", "crates/session", "crates/link", "crates/tui", "crates/rex-adapter"]
 
 [workspace.package]
 version = "0.1.0"
@@ -12,6 +12,11 @@ publish = false
 engine = { path = "crates/engine" }
 rex-adapter = { path = "crates/rex-adapter" }
 link = { path = "crates/link" }
+config = { path = "crates/config" }
+toml = "1.2.3"
+session = { path = "crates/session" }
+matrix-sdk = "0.21.0"
+tokio = { version = "1.54.2", features = ["rt"] }
 serde = { version = "1.0.230", features = ["derive"] }
 sha2 = "0.11.3"
 ratatui = "0.30.2"
