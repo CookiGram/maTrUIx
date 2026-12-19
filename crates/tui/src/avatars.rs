@@ -1,13 +1,15 @@
 //! Avatars en image (protocole graphique kitty dans Rex, demi-blocs ailleurs).
 //! Au jalon 1, les avatars sont des images fictives intégrées au binaire.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 
 use engine::{RoomId, UserId};
-use ratatui::layout::Size;
-use ratatui_image::Resize;
+use ratatui::Frame;
+use ratatui::layout::{Rect, Size};
 use ratatui_image::picker::Picker;
 use ratatui_image::protocol::Protocol;
+use ratatui_image::{Image, Resize};
 
 /// Grand avatar : 4 colonnes × 2 lignes (à peu près carré). Petit : 2 × 1.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -45,7 +47,12 @@ const ASSETS: [(&str, &[u8]); 8] = [
 
 #[derive(Default)]
 pub struct Avatars {
+    /// Images intégrées (maquette, logo).
     images: HashMap<(String, AvatarSize), Protocol>,
+    /// Pour préparer à la demande les vignettes du serveur.
+    picker: Option<Picker>,
+    /// Vignettes du serveur déjà préparées (`None` : illisible), par fichier et taille.
+    files: RefCell<HashMap<(String, AvatarSize), Option<Protocol>>>,
 }
 
 impl Avatars {
@@ -82,25 +89,100 @@ impl Avatars {
                 }
             }
         }
-        Avatars { images }
+        Avatars {
+            images,
+            picker: Some(picker.clone()),
+            files: RefCell::default(),
+        }
     }
 
     pub fn get(&self, key: &str, size: AvatarSize) -> Option<&Protocol> {
         self.images.get(&(key.to_owned(), size))
     }
+
+    /// Dessine l'avatar de `key` (`@personne` ou `!salon`) : vignette du serveur
+    /// (`file`) si elle existe, sinon image de la maquette. Faux si aucune image.
+    pub fn render(
+        &self,
+        frame: &mut Frame,
+        key: &str,
+        file: Option<&str>,
+        size: AvatarSize,
+        area: Rect,
+    ) -> bool {
+        if let Some(file) = file {
+            let mut files = self.files.borrow_mut();
+            let entry = files
+                .entry((file.to_owned(), size))
+                .or_insert_with(|| self.prepare_file(file, key.starts_with('@'), size));
+            if let Some(protocol) = entry {
+                frame.render_widget(Image::new(protocol), area);
+                return true;
+            }
+        }
+        // Personnes et salons fictifs de la maquette seulement.
+        if key.ends_with(":fictif")
+            && let Some(protocol) = self.images.get(&(local_part(key), size))
+        {
+            frame.render_widget(Image::new(protocol), area);
+            return true;
+        }
+        false
+    }
+
+    /// Vignette du serveur : rognée en carré, découpée en rond (personne) ou en
+    /// carré arrondi (salon), comme les avatars de la maquette.
+    fn prepare_file(&self, file: &str, round: bool, size: AvatarSize) -> Option<Protocol> {
+        let picker = self.picker.as_ref()?;
+        let image = image::open(file).ok()?;
+        let side = image.width().min(image.height());
+        let mut image = image
+            .crop_imm(
+                (image.width() - side) / 2,
+                (image.height() - side) / 2,
+                side,
+                side,
+            )
+            .to_rgba8();
+        mask(&mut image, round);
+        let (w, h) = size.cells();
+        picker
+            .new_protocol(
+                image::DynamicImage::ImageRgba8(image),
+                Size::new(w, h),
+                Resize::Fit(None),
+            )
+            .ok()
+    }
+}
+
+/// Rend transparent ce qui est hors du rond, ou hors des coins arrondis.
+fn mask(image: &mut image::RgbaImage, round: bool) {
+    let side = image.width() as f32;
+    let radius = if round { side / 2.0 } else { side * 0.22 };
+    for (x, y, pixel) in image.enumerate_pixels_mut() {
+        let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
+        // Distance au coin arrondi le plus proche (0 dans la partie droite).
+        let cx = px.clamp(radius, side - radius);
+        let cy = py.clamp(radius, side - radius);
+        let d = ((px - cx).powi(2) + (py - cy).powi(2)).sqrt();
+        let alpha = (radius - d + 0.5).clamp(0.0, 1.0);
+        pixel[3] = (f32::from(pixel[3]) * alpha) as u8;
+    }
+}
+
+/// Clé d'avatar d'une personne : son identifiant (`@alice:fictif`).
+pub fn user_key(user: &UserId) -> String {
+    user.0.clone()
+}
+
+/// Clé d'avatar d'un salon : son identifiant (`!salon-a:fictif`).
+pub fn room_key(room: &RoomId) -> String {
+    room.0.clone()
 }
 
 /// `@alice:fictif` → `alice`.
-pub fn user_key(user: &UserId) -> String {
-    local_part(&user.0)
-}
-
-/// `!salon-a:fictif` → `salon-a`.
-pub fn room_key(room: &RoomId) -> String {
-    local_part(&room.0)
-}
-
-fn local_part(id: &str) -> String {
+pub fn local_part(id: &str) -> String {
     let id = id.trim_start_matches(['@', '!', '#']);
     id.split(':').next().unwrap_or(id).to_owned()
 }

@@ -158,6 +158,9 @@ pub struct Engine {
     display_names: HashMap<UserId, String>,
     rooms: Vec<Room>,
     drafts: HashMap<Target, String>,
+    /// Avatar en cache local (chemin d'une vignette), par personne ou salon.
+    #[serde(default)]
+    avatars: HashMap<String, String>,
     next_event: u64,
     minute: u32,
     revision: u64,
@@ -172,6 +175,7 @@ impl Engine {
             display_names,
             rooms: Vec::new(),
             drafts: HashMap::new(),
+            avatars: HashMap::new(),
             next_event: 1,
             minute: 9 * 60,
             revision: 0,
@@ -202,6 +206,18 @@ impl Engine {
     pub fn add_member(&mut self, id: UserId, name: &str) {
         self.display_names.insert(id, name.to_owned());
         self.revision += 1;
+    }
+
+    /// Avatar d'une personne (`@…`) ou d'un salon (`!…`) : chemin d'une vignette.
+    pub fn avatar(&self, key: &str) -> Option<&str> {
+        self.avatars.get(key).map(String::as_str)
+    }
+
+    pub fn set_avatar(&mut self, key: &str, path: &str) {
+        if self.avatars.get(key).map(String::as_str) != Some(path) {
+            self.avatars.insert(key.to_owned(), path.to_owned());
+            self.revision += 1;
+        }
     }
 
     pub fn display_name<'a>(&'a self, user: &'a UserId) -> &'a str {

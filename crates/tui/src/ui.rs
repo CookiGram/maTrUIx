@@ -10,7 +10,6 @@ use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Paragraph};
-use ratatui_image::Image;
 
 use crate::app::{App, Focus, LineKind, TimelineStyle};
 use crate::avatars::{AvatarSize, room_key};
@@ -48,7 +47,12 @@ const PALETTE: [Color; 6] = [
 
 pub fn color_of(user: &UserId) -> Color {
     // Les personnes fictives gardent la couleur de leur avatar.
-    match crate::avatars::user_key(user).as_str() {
+    let local = if user.0.ends_with(":fictif") {
+        crate::avatars::local_part(&user.0)
+    } else {
+        String::new()
+    };
+    match local.as_str() {
         "alice" => return PALETTE[0],
         "bob" => return PALETTE[1],
         "chloe" => return PALETTE[2],
@@ -184,10 +188,49 @@ impl Timeline {
 }
 
 pub fn render_avatar(frame: &mut Frame, app: &App, key: &str, size: AvatarSize, x: u16, y: u16) {
-    if let Some(protocol) = app.avatars.get(key, size) {
-        let (w, h) = size.cells();
-        frame.render_widget(Image::new(protocol), Rect::new(x, y, w, h));
+    let (w, h) = size.cells();
+    let area = Rect::new(x, y, w, h).intersection(frame.area());
+    if area.is_empty() {
+        return;
     }
+    if app
+        .avatars
+        .render(frame, key, app.engine.avatar(key), size, area)
+    {
+        return;
+    }
+    // Pas d'image : initiales sur la couleur de la personne ou du salon.
+    let (name, color) = if key.starts_with('!') {
+        let id = engine::RoomId(key.to_owned());
+        let name = app.engine.room(&id).map(|r| r.name.clone());
+        (name.unwrap_or_default(), room_color(&id))
+    } else {
+        let id = UserId(key.to_owned());
+        (app.engine.display_name(&id).to_owned(), color_of(&id))
+    };
+    let letters = initials(&name, if w >= 4 { 2 } else { 1 });
+    let style = Style::new()
+        .bg(color)
+        .fg(Color::Rgb(250, 250, 252))
+        .add_modifier(Modifier::BOLD);
+    let mut lines = vec![Line::raw(""); usize::from(area.height)];
+    lines[usize::from(area.height.saturating_sub(1)) / 2] = Line::raw(letters);
+    frame.render_widget(
+        Paragraph::new(lines)
+            .style(style)
+            .alignment(ratatui::layout::Alignment::Center),
+        area,
+    );
+}
+
+/// « Alice Martin » → « AM » ; « @bob:serveur » → « B ».
+fn initials(name: &str, max: usize) -> String {
+    name.trim_start_matches(['@', '!', '#'])
+        .split(|c: char| c.is_whitespace() || c == ':' || c == '-' || c == '_' || c == '.')
+        .filter_map(|w| w.chars().find(|c| c.is_alphanumeric()))
+        .take(max)
+        .flat_map(char::to_uppercase)
+        .collect()
 }
 
 fn panel(title: String, focused: bool, bg: Color) -> Block<'static> {
@@ -245,7 +288,12 @@ pub fn window_title(app: &App, target: Option<&Target>) -> String {
 
 /// Couleur propre à un salon (celle de son avatar pour les salons fictifs).
 pub fn room_color(room: &engine::RoomId) -> Color {
-    match room_key(room).as_str() {
+    let local = if room.0.ends_with(":fictif") {
+        crate::avatars::local_part(&room.0)
+    } else {
+        String::new()
+    };
+    match local.as_str() {
         "salon-a" => PALETTE[5],
         "salon-b" => PALETTE[4],
         _ => {

@@ -20,15 +20,17 @@ use matrix_sdk::authentication::oauth::registration::{
 };
 use matrix_sdk::config::SyncSettings;
 use matrix_sdk::deserialized_responses::TimelineEvent;
+use matrix_sdk::media::{MediaFormat, MediaRequestParameters, MediaThumbnailSettings};
 use matrix_sdk::room::MessagesOptions;
 use matrix_sdk::ruma::events::relation::Thread;
+use matrix_sdk::ruma::events::room::MediaSource;
 use matrix_sdk::ruma::events::room::encrypted::Relation as EncryptedRelation;
 use matrix_sdk::ruma::events::room::message::{Relation, RoomMessageEventContent};
 use matrix_sdk::ruma::events::{
     AnySyncMessageLikeEvent, AnySyncTimelineEvent, SyncMessageLikeEvent,
 };
 use matrix_sdk::ruma::serde::Raw;
-use matrix_sdk::ruma::{OwnedEventId, OwnedRoomId, UInt};
+use matrix_sdk::ruma::{OwnedEventId, OwnedMxcUri, OwnedRoomId, UInt};
 use matrix_sdk::sliding_sync::Version;
 use matrix_sdk::store::RoomLoadSettings;
 use matrix_sdk::utils::UrlOrQuery;
@@ -263,7 +265,80 @@ async fn upsert_room(room: &Room, apply: &Apply) {
         .map(|n| n.to_string())
         .unwrap_or_else(|_| id.0.clone());
     let topic = room.topic().unwrap_or_default();
+    if let Some(mxc) = room.avatar_url() {
+        fetch_avatar(room.client(), id.0.clone(), mxc, Arc::clone(apply));
+    }
     apply(Box::new(move |e| e.upsert_room(id, &name, &topic)));
+}
+
+/// Vignettes déjà demandées (une seule fois par personne ou salon et par image).
+static REQUESTED: std::sync::LazyLock<std::sync::Mutex<std::collections::HashSet<String>>> =
+    std::sync::LazyLock::new(Default::default);
+
+/// Télécharge la vignette d'un avatar (96 px) dans le cache local, en tâche de
+/// fond, puis donne son chemin au moteur.
+fn fetch_avatar(client: Client, key: String, mxc: OwnedMxcUri, apply: Apply) {
+    let request_key = format!("{key} {mxc}");
+    if let Ok(mut requested) = REQUESTED.lock()
+        && !requested.insert(request_key)
+    {
+        return;
+    }
+    tokio::spawn(async move {
+        let Ok(dir) = cache_dir() else { return };
+        let name: String = mxc
+            .as_str()
+            .trim_start_matches("mxc://")
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || c == '-' {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .collect();
+        let path = dir.join(name);
+        if !path.exists() {
+            let request = MediaRequestParameters {
+                source: MediaSource::Plain(mxc),
+                format: MediaFormat::Thumbnail(MediaThumbnailSettings::new(
+                    UInt::from(96u32),
+                    UInt::from(96u32),
+                )),
+            };
+            let Ok(bytes) = client.media().get_media_content(&request, true).await else {
+                return;
+            };
+            if write_private(&path, &bytes).is_err() {
+                return;
+            }
+        }
+        let path = path.to_string_lossy().into_owned();
+        apply(Box::new(move |e| e.set_avatar(&key, &path)));
+    });
+}
+
+/// Cache des vignettes : `~/Library/Caches/matrix-terminal-client/avatars`.
+fn cache_dir() -> Result<PathBuf, String> {
+    let home = std::env::var_os("HOME").ok_or("HOME absent")?;
+    let dir = PathBuf::from(home).join("Library/Caches/matrix-terminal-client/avatars");
+    create_private_dir(&dir)?;
+    Ok(dir)
+}
+
+fn write_private(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let tmp = path.with_extension("tmp");
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(&tmp)?;
+    file.write_all(bytes)?;
+    std::fs::rename(&tmp, path)
 }
 
 async fn load_room(room: &Room, apply: &Apply) {
@@ -291,7 +366,17 @@ async fn push(room: &Room, event: &TimelineEvent, apply: &Apply) {
     };
     let sender = message.sender.clone();
     let name = match room.get_member_no_sync(&sender_id(&sender)).await {
-        Ok(Some(member)) => member.display_name().map(str::to_owned),
+        Ok(Some(member)) => {
+            if let Some(mxc) = member.avatar_url() {
+                fetch_avatar(
+                    room.client(),
+                    sender.0.clone(),
+                    mxc.to_owned(),
+                    Arc::clone(apply),
+                );
+            }
+            member.display_name().map(str::to_owned)
+        }
         _ => None,
     };
     let id = RoomId(room.room_id().to_string());
