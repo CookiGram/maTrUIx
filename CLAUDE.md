@@ -10,6 +10,8 @@ Le cahier des charges `CAHIER-DES-CHARGES.md` (v0.3) est **validé depuis le 202
 
 Dépôt : `CookiGram/maTrUIx` sur GitHub (public). Les chemins locaux et le service du Trousseau gardent le nom `matrix-terminal-client` : ne pas les renommer, la session et la base seraient perdues.
 
+README en deux langues : `README.md` (anglais, page d'accueil GitHub) et `README.fr.md` (français) ; les tenir à jour ensemble.
+
 ## Commandes
 
 Rust est géré par rustup (Homebrew, keg-only : `/opt/homebrew/opt/rustup/bin` dans le `PATH`) ; la version est épinglée par `rust-toolchain.toml`.

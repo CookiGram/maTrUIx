@@ -1,124 +1,128 @@
-<p align="center"><img src="assets/demo/demarrage.gif" alt="Démarrage dans Rex : le logo est effacé par une pluie de caractères qui révèle l’interface, avec ses vrais avatars"></p>
+<p align="center"><img src="assets/demo/demarrage.gif" alt="Startup in Rex: the logo is wiped by falling characters that reveal the interface, with its real avatars"></p>
 
 # maTrUIx
 
-Matrix, TUI, UI… et une truie.
+**English** · [Français](README.fr.md)
 
-Client [Matrix](https://matrix.org) pour le terminal [Rex](https://terminaltrove.com/terminals/rex-terminal/), aussi agréable au clavier qu’à la souris : avatars et images dans le terminal, fils de discussion qui restent à leur place sous leur message, un salon ou un fil par onglet Rex. La connexion et les salles vidéo s’ouvrent dans le navigateur.
+Matrix, TUI, UI… and a sow (*truie* in French).
 
-> **Projet en cours de développement.** La V1 vise un seul utilisateur, dans Rex uniquement, sur un serveur Synapse avec authentification MAS (OAuth 2.0). Une vue Web, autre vue du même moteur, est prévue en V2. Tout est décrit dans le [cahier des charges](CAHIER-DES-CHARGES.md).
+A [Matrix](https://matrix.org) client for the [Rex](https://terminaltrove.com/terminals/rex-terminal/) terminal, as pleasant with the keyboard as with the mouse: avatars and images in the terminal, threads that stay in place under their message, one room or thread per Rex tab. Sign-in and video rooms open in the browser.
 
-<p align="center"><img src="assets/demo/fils.gif" alt="Démonstration : un fil déplié sous son message, réponse sur place, réaction, aide des raccourcis"></p>
+> **Work in progress.** Version 1 targets a single user, in Rex only, on a Synapse server with MAS authentication (OAuth 2.0). A web view, another view of the same engine, is planned for version 2. Everything is described in the [specification](CAHIER-DES-CHARGES.md) (in French).
 
-<p align="center"><img src="assets/demo/themes.gif" width="640" alt="Démonstration : thèmes de couleurs et styles de conversation"></p>
+<p align="center"><img src="assets/demo/fils.gif" alt="Demo: a thread unfolded under its message, replying in place, a reaction, the shortcuts help"></p>
 
-*Maquette fictive (`--demo`). L’animation en tête de page est filmée dans Rex ; les deux ci-dessus viennent de [VHS](https://github.com/charmbracelet/vhs), dont le terminal n’affiche pas les images (avatars en gros pixels).*
+<p align="center"><img src="assets/demo/themes.gif" width="640" alt="Demo: colour themes and conversation styles"></p>
 
-## Ce qui fonctionne
+*Fictional mock-up (`--demo`), with a French interface. The animation at the top is filmed in Rex; the two above come from [VHS](https://github.com/charmbracelet/vhs), whose terminal does not display images (hence the pixelated avatars).*
 
-- **Première connexion guidée** : l’assistant interroge le serveur (homeserver, MAS, synchronisation simplifiée), puis la connexion se fait par ton SSO dans le navigateur. Le client ne voit jamais de mot de passe.
-- **Tes vrais salons** : historique récent, nouveaux messages en direct, envoi dans un salon ou dans un fil (fils Matrix standard, compatibles Element).
-- **Conversations** : avatars du serveur (initiales à défaut), tri par dernière activité ou alphabétique, recherche par nom, filtre par espace.
-- **Messages** : modifications, réactions et suppressions affichées ; messages chiffrés lisibles après vérification de l’appareil par la clé de récupération d’Element.
-- **Thèmes de couleurs** : six palettes au choix (`T`), dont Catppuccin, Tokyo Night, Nord, Gruvbox et Dracula (couleurs reprises de leurs palettes publiées, sous licence MIT).
-- **Historique** : remonter en haut de la conversation charge les messages plus anciens ; séparateurs de jours (« Hier », « Lundi 14 décembre »).
-- **Brouillons** partagés entre les fenêtres et gardés dans la base locale chiffrée : ils survivent à un redémarrage.
-- **Invitations** : en tête de la liste (✉) ; Entrée accepte, `x` refuse.
-- **Réponses citées** : la citation (« ↪ Alice : … ») s’affiche au-dessus de la réponse ; `R` répond en citant.
-- **Mise en forme** : gras, italique, `code`, blocs de code, citations, listes et liens, à l’affichage comme à l’envoi (Markdown, comme dans Element).
-- **Pièces jointes** : images affichées dans la conversation (aperçu), fichiers, envoi d’un fichier ou d’une capture copiée.
-- **Modération du salon** : supprimer le message d’un autre quand mon niveau de pouvoir le permet (motif facultatif, journal local sans contenu).
-- **Lu/non-lu partagé** avec les autres clients (accusés de lecture Matrix, par conversation et par fil).
-- **Mentions** : signalées dans la conversation et la liste, alerte macOS pour une mention ou un message direct (sans le texte du message).
-- **Fils intercalés** : un fil reste sous son message, se déplie sur place, et l’on y répond sans quitter la conversation. Lu/non-lu par fil, saut au prochain fil non lu.
-- **Onglets Rex** : un salon ou un fil s’ouvre seul dans un onglet, en plein écran ; un seul onglet par cible ; reprise des onglets après un redémarrage de Rex ; état des non-lus signalé à Rex.
-- **Un seul moteur partagé** entre toutes les fenêtres : mêmes brouillons, mêmes non-lus, une seule session Matrix.
+## What works
 
-**Pas encore** : commandes `/admin`.
+- **Guided first sign-in**: the wizard queries the server (homeserver, MAS, simplified sliding sync), then you sign in with your SSO in the browser. The client never sees a password.
+- **Your real rooms**: recent history, live messages, sending to a room or a thread (standard Matrix threads, compatible with Element).
+- **Conversations**: server avatars (initials otherwise), sorted by last activity or alphabetically, search by name, filter by space.
+- **Messages**: edits, reactions and deletions shown; encrypted messages readable once the device is verified with Element's recovery key.
+- **Colour themes**: six palettes (`T`), including Catppuccin, Tokyo Night, Nord, Gruvbox and Dracula (colours taken from their published palettes, MIT licensed).
+- **History**: reaching the top of a conversation loads older messages; day separators (“Yesterday”, “Monday 14 December”).
+- **Drafts** shared between windows and kept in the encrypted local store: they survive a restart.
+- **Invitations**: at the top of the list (✉); Enter accepts, `x` declines.
+- **Quoted replies**: the quote (“↪ Alice: …”) is shown above the reply; `R` replies with a quote.
+- **Formatting**: bold, italic, `code`, code blocks, quotes, lists and links, both displayed and sent (Markdown, as in Element).
+- **Attachments**: images shown in the conversation (preview), files, sending a file or a copied screenshot.
+- **Room moderation**: delete someone else's message when my power level allows it (optional reason, local log without content).
+- **Read/unread shared** with other clients (Matrix read receipts, per conversation and per thread).
+- **Mentions**: flagged in the conversation and the list; macOS alert for a mention or a direct message (without the message text).
+- **Inline threads**: a thread stays under its message, unfolds in place, and you reply without leaving the conversation. Read/unread per thread, jump to the next unread thread.
+- **Rex tabs**: a room or thread opens on its own in a full-screen tab; one tab per target; tabs come back after Rex restarts; unread state reported to Rex.
+- **A single shared engine** for all windows: same drafts, same unread counts, one Matrix session.
 
-## Prérequis
+**Not yet**: `/admin` commands.
 
-- macOS et le terminal **Rex** (les autres terminaux ne sont pas pris en charge).
-- Rust, par [rustup](https://rustup.rs) ; la version est fixée par `rust-toolchain.toml`.
-- Un serveur Matrix avec authentification **MAS** (Matrix Authentication Service).
+## Requirements
 
-## Lancer
+- macOS and the **Rex** terminal (other terminals are not supported).
+- Rust, via [rustup](https://rustup.rs); the version is pinned by `rust-toolchain.toml`.
+- A Matrix server with **MAS** (Matrix Authentication Service) authentication.
 
-Dans un onglet Rex :
+## Running
+
+In a Rex tab:
 
 ```sh
 git clone https://github.com/CookiGram/maTrUIx.git && cd maTrUIx
-cargo build                 # la première compilation prend quelques minutes
+cargo build                 # the first build takes a few minutes
 target/debug/matruix
 ```
 
-Au premier lancement, l’assistant demande le nom de ton serveur, puis ouvre la connexion dans le navigateur. Pour découvrir l’interface sans compte : `target/debug/matruix --demo` (deux salons fictifs).
+On first launch, the wizard asks for your server name, then opens the sign-in in the browser. To explore the interface without an account: `target/debug/matruix --demo` (two fictional rooms).
 
-## Raccourcis
+The interface is in French for now.
 
-| Touche | Effet |
+## Shortcuts
+
+| Key | Action |
 |---|---|
-| `Tab` | passer de la liste des conversations à la conversation |
-| `↑` `↓` | conversation ou message précédent / suivant |
-| `/` | chercher : une conversation (depuis la liste) ou dans les messages (depuis la conversation, ↑↓ pour parcourir) |
-| `s` | trier : dernière active en haut, ou alphabétique |
-| `e` | espace suivant (filtre de la liste), puis toutes les conversations |
-| `?` | tous les raccourcis |
-| `y` | copier le texte du message choisi |
-| `w` | membres du salon ; Entrée ouvre (ou crée) un message direct |
-| `M` | couper ou rétablir les alertes du salon (🔕, réglage partagé avec Element) |
-| `S` | style de conversation suivant : cartes, bulles (les miennes à droite), flux aéré (gardé dans la configuration) |
-| `T` | thème suivant : Bleu nuit, Catppuccin Mocha, Tokyo Night, Nord, Gruvbox, Dracula (gardé dans la configuration) |
-| `V` | vérifier cet appareil : clé de récupération, ou Tab pour comparer des emoji avec Element |
-| `Entrée` | ouvrir la conversation ; déplier ou replier un fil |
-| `i` | écrire dans la conversation |
-| `r` | répondre dans le fil du message choisi |
-| `u` | ouvrir un lien du message choisi |
-| `R` | répondre en citant le message choisi (hors fil, comme dans Element) |
-| `+` | réagir au message choisi (1 à 8 : 👍 ❤️ 😂 😮 😢 🎉 ✅ 👀, ou un emoji tapé ou collé puis Entrée ; une 2e fois retire) |
-| `e` | modifier mon message choisi |
-| `a` | joindre un fichier (glissé ou chemin tapé ; vide : image du presse-papiers) |
-| `d` | enregistrer la pièce jointe choisie dans Téléchargements et l'ouvrir |
-| `Suppr` | supprimer le message choisi (le mien ; celui d'un autre si je modère le salon) |
-| `n` | aller au prochain fil non lu ; `b` pour revenir |
-| `o` / `O` | ouvrir le salon / le fil dans un onglet Rex |
-| `Ctrl+O` / `Ctrl+Maj+O` | même chose, sans quitter la fenêtre |
-| `m` | depuis un onglet : revenir à la fenêtre principale |
-| `q` | quitter |
+| `Tab` | switch between the conversation list and the conversation |
+| `↑` `↓` | previous / next conversation or message |
+| `/` | search: a conversation (from the list) or within messages (from the conversation, ↑↓ to browse) |
+| `s` | sort: most recently active first, or alphabetical |
+| `e` | next space (list filter), then all conversations |
+| `?` | all shortcuts |
+| `y` | copy the selected message's text |
+| `w` | room members; Enter opens (or creates) a direct message |
+| `M` | mute or unmute the room's alerts (🔕, setting shared with Element) |
+| `S` | next conversation style: cards, bubbles (mine on the right), airy flow (saved in the configuration) |
+| `T` | next theme: Night blue, Catppuccin Mocha, Tokyo Night, Nord, Gruvbox, Dracula (saved in the configuration) |
+| `V` | verify this device: recovery key, or Tab to compare emoji with Element |
+| `Enter` | open the conversation; unfold or fold a thread |
+| `i` | write in the conversation |
+| `r` | reply in the selected message's thread |
+| `u` | open a link from the selected message |
+| `R` | reply quoting the selected message (outside a thread, as in Element) |
+| `+` | react to the selected message (1 to 8: 👍 ❤️ 😂 😮 😢 🎉 ✅ 👀, or a typed or pasted emoji then Enter; a second time removes it) |
+| `e` | edit my selected message |
+| `a` | attach a file (dropped or typed path; empty: clipboard image) |
+| `d` | save the selected attachment to Downloads and open it |
+| `Delete` | delete the selected message (mine; someone else's if I moderate the room) |
+| `n` | go to the next unread thread; `b` to come back |
+| `o` / `O` | open the room / the thread in a Rex tab |
+| `Ctrl+O` / `Ctrl+Shift+O` | same, without leaving the window |
+| `m` | from a tab: back to the main window |
+| `q` | quit |
 
-**Raccourcis vim**, en plus des touches habituelles : `j` `k` (monter, descendre), `h` `l` (liste, conversation), `gg` `G` (début, fin), `Ctrl+u` `Ctrl+d` (demi-page), `Ctrl+b` `Ctrl+f` (page), `za` `zo` `zc` (fil), `x` (supprimer), `y` (copier) ; en écrivant, `Ctrl+w` et `Ctrl+u` effacent le mot et la ligne.
+**Vim shortcuts**, on top of the usual keys: `j` `k` (down, up), `h` `l` (list, conversation), `gg` `G` (top, bottom), `Ctrl+u` `Ctrl+d` (half page), `Ctrl+b` `Ctrl+f` (page), `za` `zo` `zc` (thread), `x` (delete), `y` (copy); while writing, `Ctrl+w` and `Ctrl+u` delete the word and the line.
 
-La souris fonctionne aussi : clic pour choisir, molette pour faire défiler, **clic droit** pour le menu de ce qui est dessous. Sur un message : déplier le fil, répondre, citer, réagir, copier, ouvrir le lien ou la pièce jointe, fil dans un onglet, modifier ou supprimer selon les droits. Sur un salon : ouvrir, onglet Rex, membres, couper les alertes, ou répondre à une invitation.
+The mouse works too: click to select, wheel to scroll, **right-click** for a menu of what is underneath. On a message: unfold the thread, reply, quote, react, copy, open the link or attachment, thread in a tab, edit or delete depending on your rights. On a room: open, Rex tab, members, mute alerts, or answer an invitation.
 
-## Données locales
+## Local data
 
-Les données locales gardent le nom d’origine du projet (`matrix-terminal-client`), pour ne pas perdre une session existante.
+Local data keeps the project's original name (`matrix-terminal-client`), so an existing session is not lost.
 
-- **Configuration** : `~/.config/matrix-terminal-client/config.toml` (serveur, préférences ; aucun secret). Le supprimer relance l’assistant.
-- **Session et clé de la base locale** : dans le Trousseau macOS (service `matrix-terminal-client`).
-- **Base du SDK Matrix**, chiffrée : `~/Library/Application Support/matrix-terminal-client/store`.
-- **Vignettes des avatars** : `~/Library/Caches/matrix-terminal-client/avatars`.
+- **Configuration**: `~/.config/matrix-terminal-client/config.toml` (server, preferences; no secrets). Deleting it restarts the wizard.
+- **Session and local store key**: in the macOS Keychain (service `matrix-terminal-client`).
+- **Matrix SDK store**, encrypted: `~/Library/Application Support/matrix-terminal-client/store`.
+- **Avatar thumbnails**: `~/Library/Caches/matrix-terminal-client/avatars`.
 
-Fichiers et dossiers ne sont lisibles que par toi. Le moteur partagé communique avec les fenêtres par une socket Unix privée, sans aucune écoute réseau.
+Files and folders are readable by you only. The shared engine talks to the windows over a private Unix socket, with no network listener.
 
-## Organisation du code
+## Code layout
 
-Espace de travail Rust (matrix-rust-sdk, ratatui, ratatui-image) :
+Rust workspace (matrix-rust-sdk, ratatui, ratatui-image):
 
-| Crate | Rôle |
+| Crate | Role |
 |---|---|
-| `engine` | état : salons, fils, lu/non-lu, brouillons ; ne connaît ni le terminal ni Rex |
-| `session` | seul endroit qui parle au serveur Matrix : découverte, connexion OAuth, synchronisation, envois |
-| `link` | moteur partagé entre les fenêtres, par socket Unix |
-| `config` | fichier de configuration |
-| `rex-adapter` | tout ce qui est propre à Rex : onglets, reprise, état, ouverture du navigateur |
-| `tui` | interface : assistant, conversation en cartes, écran d’ouverture |
+| `engine` | state: rooms, threads, read/unread, drafts; knows nothing about the terminal or Rex |
+| `session` | the only place that talks to the Matrix server: discovery, OAuth sign-in, sync, sending |
+| `link` | engine shared between windows, over a Unix socket |
+| `config` | configuration file |
+| `rex-adapter` | everything specific to Rex: tabs, resume, status, opening the browser |
+| `tui` | interface: wizard, card-style conversation, startup screen |
 
 ```sh
 cargo test                                  # tests
 cargo clippy --all-targets -- -D warnings   # lint
 ```
 
-## Licence
+## License
 
 [MIT](LICENSE)
