@@ -92,6 +92,8 @@ pub struct App {
     pub recovery: Option<String>,
     /// Espace choisi : la colonne ne montre que ses salons (`None` : tous).
     pub space: Option<RoomId>,
+    /// Choix d'une réaction pour le message sélectionné (`+`).
+    pub reacting: bool,
     /// Relié à un vrai serveur (sinon : maquette fictive, touches F5 et F6).
     pub live: bool,
     /// Fichier de configuration où garder les préférences (absent en maquette).
@@ -132,6 +134,7 @@ impl App {
             search: None,
             recovery: None,
             space: None,
+            reacting: false,
             avatars,
             style: TimelineStyle::default(),
         };
@@ -633,6 +636,38 @@ impl App {
         if matches!(&self.composer, Some(Target::Thread(_, root)) if root == &id) {
             self.composer = None;
         }
+    }
+
+    pub fn start_react(&mut self) {
+        if self.selected_id().is_some() {
+            self.reacting = true;
+        }
+    }
+
+    /// Réagit avec l'emoji choisi ; s'il y était déjà de ma part, le retire.
+    pub fn react_with(&mut self, key: &str) {
+        self.reacting = false;
+        let Some(target) = self.selected_id() else {
+            return;
+        };
+        let room = self.room_id().clone();
+        let me = self.engine.me().clone();
+        let mine = self
+            .engine
+            .room(&room)
+            .and_then(|r| r.main().iter().find(|m| m.id == target))
+            .and_then(|m| m.reactions.iter().find(|r| r.key == key))
+            .and_then(|r| r.by.iter().find(|(who, _)| *who == me))
+            .map(|(_, id)| id.clone());
+        let command = match mine {
+            Some(reaction) => Command::Unreact { room, reaction },
+            None => Command::React {
+                room,
+                target,
+                key: key.to_owned(),
+            },
+        };
+        self.act(Action::Engine(command));
     }
 
     pub fn start_reply(&mut self) {

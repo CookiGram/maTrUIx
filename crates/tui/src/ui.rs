@@ -568,7 +568,47 @@ fn key_hints(pairs: &[(&str, &str)]) -> Vec<Span<'static>> {
 /// Dessine la fenêtre, puis la saisie de la clé de récupération par-dessus.
 pub fn draw(frame: &mut Frame, app: &mut App) {
     draw_main(frame, app);
+    draw_reactions(frame, app);
     draw_recovery(frame, app);
+}
+
+/// Réactions proposées par `+`, choisies par leur chiffre.
+pub const QUICK_REACTIONS: [&str; 8] = ["👍", "❤️", "😂", "😮", "😢", "🎉", "✅", "👀"];
+
+/// Choix d'une réaction : bandeau au-dessus du champ de rédaction.
+fn draw_reactions(frame: &mut Frame, app: &App) {
+    if !app.reacting {
+        return;
+    }
+    let mut spans = vec![Span::styled(" Réagir  ", Style::new().fg(theme::DIM))];
+    for (i, key) in QUICK_REACTIONS.iter().enumerate() {
+        spans.push(Span::styled(
+            format!(" {} ", i + 1),
+            Style::new().fg(Color::Black).bg(theme::ACCENT),
+        ));
+        spans.push(Span::raw(format!(" {key}   ")));
+    }
+    spans.push(Span::styled(
+        "une 2e fois : retirer · Échap",
+        Style::new().fg(theme::DIM),
+    ));
+    let line = Line::from(spans);
+    let width = (line.width() as u16 + 4).min(frame.area().width);
+    let area = frame.area();
+    let card = Rect::new(
+        area.x + area.width.saturating_sub(width) / 2,
+        area.bottom().saturating_sub(7),
+        width,
+        3,
+    );
+    frame.render_widget(ratatui::widgets::Clear, card);
+    let block = Block::bordered()
+        .border_type(BorderType::Rounded)
+        .border_style(Style::new().fg(theme::ACCENT))
+        .style(Style::new().bg(theme::CARD_BG));
+    let inner = block.inner(card);
+    frame.render_widget(block, card);
+    frame.render_widget(Paragraph::new(line), inner);
 }
 
 /// Saisie de la clé de récupération : carte au centre, texte masqué.
@@ -826,6 +866,7 @@ fn draw_main(frame: &mut Frame, app: &mut App) {
     } else if thread_tab {
         &[
             ("r", "répondre"),
+            ("+", "réagir"),
             ("m", "fenêtre principale"),
             ("o", "salon en onglet"),
             ("ctrl+o", "sans basculer"),
@@ -836,6 +877,7 @@ fn draw_main(frame: &mut Frame, app: &mut App) {
             ("↑↓", "message"),
             ("Entrée", "fil"),
             ("r", "répondre"),
+            ("+", "réagir"),
             ("i", "écrire"),
             ("n", "fil non lu"),
             ("O", "fil en onglet"),
@@ -859,6 +901,7 @@ fn draw_main(frame: &mut Frame, app: &mut App) {
                 ("↑↓", "message"),
                 ("Entrée", "fil"),
                 ("r", "répondre"),
+                ("+", "réagir"),
                 ("i", "écrire"),
                 ("n", "fil non lu"),
                 ("b", "retour"),
@@ -996,6 +1039,25 @@ mod tests_rooms {
         app.start_search();
         app.search_edit(|q| q.push_str("zzz"));
         terminal.draw(|f| super::draw(f, &mut app)).unwrap();
+    }
+
+    #[test]
+    fn reagir_puis_retirer() {
+        let mut app = app();
+        app.start_react();
+        assert!(app.reacting);
+        app.react_with("👍");
+        let room = app.engine.room(app.room_id()).unwrap();
+        let message = &room.main()[app.room_ui().selected];
+        assert_eq!(message.reactions[0].key, "👍");
+        let local = message.reactions[0].by[0].1.clone();
+        assert!(local.0.starts_with(engine::LOCAL_REACTION));
+
+        let room_id = app.room_id().clone();
+        // Une 2e fois : retirée.
+        app.react_with("👍");
+        let message = &app.engine.room(&room_id).unwrap().main()[app.room_ui().selected];
+        assert!(message.reactions.is_empty());
     }
 
     #[test]

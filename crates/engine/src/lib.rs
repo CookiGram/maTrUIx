@@ -236,7 +236,21 @@ pub enum Command {
     Recover {
         key: Secret,
     },
+    /// Réagir à un message (emoji).
+    React {
+        room: RoomId,
+        target: EventId,
+        key: String,
+    },
+    /// Retirer ma réaction `reaction` (événement) de ce message.
+    Unreact {
+        room: RoomId,
+        reaction: EventId,
+    },
 }
+
+/// Préfixe des réactions locales, pas encore revenues du serveur.
+pub const LOCAL_REACTION: &str = "~local";
 
 /// Texte secret : jamais affiché par `Debug`, jamais gardé dans l'état.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -315,6 +329,17 @@ impl Engine {
             Command::Send { target, body } => self.send(target, body).map(|_| ()),
             Command::MarkRead { target, up_to } => self.mark_read(target, up_to),
             Command::Recover { .. } => Ok(()),
+            Command::React { room, target, key } => {
+                let me = self.me.clone();
+                let local = EventId(format!("{LOCAL_REACTION}{}", self.next_event));
+                self.next_event += 1;
+                self.react(room, target, key, me, local);
+                Ok(())
+            }
+            Command::Unreact { room, reaction } => {
+                self.redact(room, reaction);
+                Ok(())
+            }
         }
     }
 
@@ -622,7 +647,18 @@ impl Engine {
             return;
         }
         match message.reactions.iter_mut().find(|r| r.key == key) {
-            Some(r) => r.by.push((sender, reaction)),
+            // Même personne, même emoji : un seul. L'écho du serveur remplace
+            // la réaction locale (son identifiant devient le vrai).
+            Some(r) => match r.by.iter_mut().find(|(who, _)| *who == sender) {
+                Some((_, id)) => {
+                    if id.0.starts_with(LOCAL_REACTION) && !reaction.0.starts_with(LOCAL_REACTION) {
+                        *id = reaction;
+                    } else {
+                        return;
+                    }
+                }
+                None => r.by.push((sender, reaction)),
+            },
             None => message.reactions.push(Reaction {
                 key: key.to_owned(),
                 by: vec![(sender, reaction)],
@@ -1003,6 +1039,28 @@ mod tests {
             EventId("$r2".into()),
         );
         assert_eq!(e.room(&room).unwrap().main()[0].reactions[0].by.len(), 2);
+        // Ma réaction locale, puis son écho du serveur : une seule, au vrai identifiant.
+        e.apply(&Command::React {
+            room: room.clone(),
+            target: EventId("$a".into()),
+            key: "🎉".into(),
+        })
+        .unwrap();
+        e.react(
+            &room,
+            &EventId("$a".into()),
+            "🎉",
+            me.clone(),
+            EventId("$r3".into()),
+        );
+        let party = &e.room(&room).unwrap().main()[0].reactions[1];
+        assert_eq!(party.by, vec![(me.clone(), EventId("$r3".into()))]);
+        e.apply(&Command::Unreact {
+            room: room.clone(),
+            reaction: EventId("$r3".into()),
+        })
+        .unwrap();
+        assert_eq!(e.room(&room).unwrap().main()[0].reactions.len(), 1);
         e.redact(&room, &EventId("$r1".into()));
         assert_eq!(e.room(&room).unwrap().main()[0].reactions[0].by.len(), 1);
 

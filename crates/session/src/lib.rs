@@ -26,7 +26,9 @@ use matrix_sdk::media::{MediaFormat, MediaRequestParameters, MediaThumbnailSetti
 use matrix_sdk::room::MessagesOptions;
 use matrix_sdk::ruma::api::client::receipt::create_receipt::v3::ReceiptType as CreateReceiptType;
 use matrix_sdk::ruma::events::SyncStateEvent;
+use matrix_sdk::ruma::events::reaction::ReactionEventContent;
 use matrix_sdk::ruma::events::receipt::{ReceiptThread, ReceiptType};
+use matrix_sdk::ruma::events::relation::Annotation;
 use matrix_sdk::ruma::events::relation::Thread;
 use matrix_sdk::ruma::events::room::MediaSource;
 use matrix_sdk::ruma::events::room::encrypted::Relation as EncryptedRelation;
@@ -274,6 +276,10 @@ async fn run(
                 }
                 Command::Recover { key } => recover(&sender, key.0, &recovering).await,
                 Command::MarkRead { target, up_to } => send_receipt(&sender, &target, &up_to).await,
+                Command::React { room, target, key } => react(&sender, &room, &target, &key).await,
+                Command::Unreact { room, reaction } => {
+                    unreact(&sender, &room, &reaction).await;
+                }
                 _ => {}
             }
         }
@@ -595,6 +601,38 @@ async fn room_receipts(room: &Room, initial: bool) -> Change {
     }
     let main = main.map(|(id, _)| EventId(id.to_string()));
     Box::new(move |e| e.apply_receipts(&room_id, main.as_ref(), &threads, initial))
+}
+
+fn joined(client: &Client, room: &RoomId) -> Option<Room> {
+    OwnedRoomId::try_from(room.0.as_str())
+        .ok()
+        .and_then(|id| client.get_room(&id))
+}
+
+/// Réaction (emoji) à un message.
+async fn react(client: &Client, room: &RoomId, target: &EventId, key: &str) {
+    let (Some(room), Ok(target)) = (
+        joined(client, room),
+        OwnedEventId::try_from(target.0.as_str()),
+    ) else {
+        return;
+    };
+    let content = ReactionEventContent::new(Annotation::new(target, key.to_owned()));
+    let _ = room.send(content).await;
+}
+
+/// Retire une réaction (suppression de son événement).
+async fn unreact(client: &Client, room: &RoomId, reaction: &EventId) {
+    if reaction.0.starts_with(engine::LOCAL_REACTION) {
+        return;
+    }
+    let (Some(room), Ok(id)) = (
+        joined(client, room),
+        OwnedEventId::try_from(reaction.0.as_str()),
+    ) else {
+        return;
+    };
+    let _ = room.redact(&id, None, None).await;
 }
 
 /// Accusé de lecture vers le serveur (visible des autres membres, comme dans

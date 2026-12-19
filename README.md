@@ -20,7 +20,7 @@ Client [Matrix](https://matrix.org) pour le terminal [Rex](https://terminaltrove
 - **Onglets Rex** : un salon ou un fil s’ouvre seul dans un onglet, en plein écran ; un seul onglet par cible ; reprise des onglets après un redémarrage de Rex ; état des non-lus signalé à Rex.
 - **Un seul moteur partagé** entre toutes les fenêtres : mêmes brouillons, mêmes non-lus, une seule session Matrix.
 
-**Pas encore** : réagir ou modifier depuis le client, pièces jointes, vérification par emoji, commandes `/admin`.
+**Pas encore** : modifier ses messages depuis le client, pièces jointes, vérification par emoji, commandes `/admin`.
 
 ## Prérequis
 
@@ -52,6 +52,7 @@ Au premier lancement, l’assistant demande le nom de ton serveur, puis ouvre la
 | `Entrée` | ouvrir la conversation ; déplier ou replier un fil |
 | `i` | écrire dans la conversation |
 | `r` | répondre dans le fil du message choisi |
+| `+` | réagir au message choisi (1 à 8 : 👍 ❤️ 😂 😮 😢 🎉 ✅ 👀 ; une 2e fois retire) |
 | `n` | aller au prochain fil non lu ; `b` pour revenir |
 | `o` / `O` | ouvrir le salon / le fil dans un onglet Rex |
 | `Ctrl+O` / `Ctrl+Maj+O` | même chose, sans quitter la fenêtre |

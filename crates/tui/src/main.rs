@@ -397,6 +397,16 @@ fn handle_key(app: &mut App, key: KeyEvent) {
         }
         return;
     }
+    if app.reacting {
+        match key.code {
+            KeyCode::Char(c @ '1'..='8') => {
+                let index = usize::from(c as u8 - b'1');
+                app.react_with(ui::QUICK_REACTIONS[index]);
+            }
+            _ => app.reacting = false,
+        }
+        return;
+    }
     if let Some(text) = &mut app.recovery {
         match key.code {
             KeyCode::Enter => app.recovery_submit(),
@@ -460,6 +470,7 @@ fn handle_key(app: &mut App, key: KeyEvent) {
                 KeyCode::PageDown => app.scroll_by(10),
                 KeyCode::Enter | KeyCode::Char(' ') => app.toggle_thread(),
                 KeyCode::Char('r') => app.start_reply(),
+                KeyCode::Char('+') => app.start_react(),
                 KeyCode::Char('i') => app.start_room_message(),
                 KeyCode::Char('n') => app.next_unread_thread(),
                 KeyCode::Char('b') => app.go_back(),
