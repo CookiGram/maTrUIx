@@ -133,6 +133,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     {
         let _ = std::fs::remove_file(link::main_block_file());
     }
+    emit(&rex_adapter::status::clear());
     // Sortie voulue (q, Ctrl+C) : Rex ne doit pas relancer cette fenêtre.
     if app.quit
         && let Some(token) = &resume_token
@@ -214,8 +215,16 @@ fn run(
     app: &mut App,
     wake: &mpsc::Receiver<Wake>,
 ) -> std::io::Result<()> {
+    // Dernier état signalé à Rex : on ne le renvoie que s'il change.
+    let mut reported = None;
     loop {
         terminal.draw(|frame| ui::draw(frame, app))?;
+        let status = app.rex_status();
+        if reported.as_ref() != Some(&status) {
+            let (state, title, msg) = &status;
+            emit(&rex_adapter::status::report(*state, title, msg.as_deref()));
+            reported = Some(status);
+        }
         // Ce qui vient d'être affiché devient lu ; redessiner pour mettre à jour les compteurs.
         if app.mark_visible() {
             continue;

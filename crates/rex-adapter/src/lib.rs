@@ -15,6 +15,7 @@ use std::process::Command;
 use engine::Target;
 
 pub mod resume;
+pub mod status;
 
 /// Préfixe des fenêtres Rex ouvertes par le client.
 pub const LABEL_PREFIX: &str = "mx:";

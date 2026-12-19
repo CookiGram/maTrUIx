@@ -232,6 +232,54 @@ impl App {
         }
     }
 
+    /// Ce que la fenêtre signale à Rex : titre, et non-lus de ce qu'elle montre
+    /// (tous les salons pour la fenêtre principale, sa cible pour un onglet).
+    pub fn rex_status(&self) -> (rex_adapter::status::State, String, Option<String>) {
+        use rex_adapter::status::State;
+        let (title, unread, threads) = match &self.pinned {
+            None => {
+                let rooms = self.engine.rooms();
+                (
+                    String::from("maTrUIx"),
+                    rooms.iter().map(|r| r.unread_main).sum(),
+                    rooms.iter().map(|r| r.unread_threads).sum(),
+                )
+            }
+            Some(Target::Room(id)) => match self.engine.room(id) {
+                Some(room) => (room.name.clone(), room.unread_main(), room.unread_threads()),
+                None => (String::from("maTrUIx"), 0, 0),
+            },
+            Some(Target::Thread(id, root)) => match self.engine.room(id) {
+                Some(room) => (
+                    format!("Fil · {}", room.name),
+                    room.unread_in_thread(root),
+                    0,
+                ),
+                None => (String::from("maTrUIx"), 0, 0),
+            },
+        };
+        let mut parts = Vec::new();
+        if unread > 0 {
+            parts.push(if unread == 1 {
+                "1 non lu".to_owned()
+            } else {
+                format!("{unread} non lus")
+            });
+        }
+        if threads > 0 {
+            parts.push(if threads == 1 {
+                "1 fil actif".to_owned()
+            } else {
+                format!("{threads} fils actifs")
+            });
+        }
+        if parts.is_empty() {
+            (State::Idle, title, None)
+        } else {
+            (State::Done, title, Some(parts.join(" · ")))
+        }
+    }
+
     /// Index du message parent, dans un onglet consacré à un fil.
     pub fn pinned_thread(&self) -> Option<usize> {
         let Some(Target::Thread(room, root)) = &self.pinned else {
