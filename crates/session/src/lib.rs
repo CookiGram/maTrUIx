@@ -1,9 +1,47 @@
-//! Seul endroit qui parle au serveur Matrix (matrix-sdk). Pour l'instant : la
-//! découverte du serveur pour l'assistant de première connexion. La connexion
-//! (OAuth 2.0 via MAS, dans le navigateur) et la synchronisation viendront ici.
+//! Seul endroit qui parle au serveur Matrix (matrix-sdk) :
+//! - découverte du serveur (assistant de première connexion) ;
+//! - connexion OAuth 2.0 via MAS, dans le navigateur (SSO), retour sur un petit
+//!   serveur local `127.0.0.1` ; aucun mot de passe ne passe par le client ;
+//! - session gardée dans le Trousseau macOS, base locale du SDK chiffrée par une
+//!   phrase secrète elle aussi dans le Trousseau ;
+//! - synchronisation : salons et messages poussés dans le moteur, envois
+//!   transmis au serveur.
+//!
+//! Rien n'est journalisé : ni jeton, ni contenu de message.
 
-use matrix_sdk::Client;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use config::Config;
+use engine::{Command, Engine, EventId, Message, RoomId, Target, UserId};
+use matrix_sdk::authentication::oauth::OAuthSession;
+use matrix_sdk::authentication::oauth::registration::{
+    ApplicationType, ClientMetadata, Localized, OAuthGrantType,
+};
+use matrix_sdk::config::SyncSettings;
+use matrix_sdk::deserialized_responses::TimelineEvent;
+use matrix_sdk::room::MessagesOptions;
+use matrix_sdk::ruma::events::relation::Thread;
+use matrix_sdk::ruma::events::room::encrypted::Relation as EncryptedRelation;
+use matrix_sdk::ruma::events::room::message::{Relation, RoomMessageEventContent};
+use matrix_sdk::ruma::events::{
+    AnySyncMessageLikeEvent, AnySyncTimelineEvent, SyncMessageLikeEvent,
+};
+use matrix_sdk::ruma::serde::Raw;
+use matrix_sdk::ruma::{OwnedEventId, OwnedRoomId, UInt};
 use matrix_sdk::sliding_sync::Version;
+use matrix_sdk::store::RoomLoadSettings;
+use matrix_sdk::utils::UrlOrQuery;
+use matrix_sdk::utils::local_server::LocalServerBuilder;
+use matrix_sdk::{Client, LoopCtrl, Room, SessionChange};
+use tokio::sync::mpsc;
+
+/// Nom des entrées du Trousseau.
+const KEYCHAIN_SERVICE: &str = "matrix-terminal-client";
+/// Nom du client tel que MAS l'affiche à la connexion.
+const CLIENT_NAME: &str = "maTrUIx";
+/// Messages chargés par salon au démarrage.
+const HISTORY: u32 = 60;
 
 /// Ce que la découverte a trouvé sur le serveur.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -20,11 +58,7 @@ pub struct Discovery {
 /// `/versions`, métadonnées OAuth). Bloquant : à appeler hors du fil de
 /// l'interface.
 pub fn discover(server: &str) -> Result<Discovery, String> {
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .map_err(|e| e.to_string())?;
-    runtime.block_on(async {
+    runtime()?.block_on(async {
         let client = Client::builder()
             .server_name_or_homeserver_url(server.trim())
             .build()
@@ -47,4 +81,351 @@ pub fn discover(server: &str) -> Result<Discovery, String> {
             sliding_sync,
         })
     })
+}
+
+/// Connexion SSO : enregistre le client auprès de MAS, fait ouvrir la page
+/// d'autorisation par `open`, attend le retour du navigateur, puis garde la
+/// session dans le Trousseau. Repart d'une base locale neuve (nouvel appareil).
+/// Renvoie l'identifiant Matrix du compte. Bloquant.
+pub fn login(
+    config: &Config,
+    open: impl FnOnce(&str) -> Result<(), String>,
+) -> Result<String, String> {
+    runtime()?.block_on(async {
+        let dir = store_dir()?;
+        if dir.exists() {
+            std::fs::remove_dir_all(&dir).map_err(|e| format!("{} : {e}", dir.display()))?;
+        }
+        create_private_dir(&dir)?;
+        let passphrase = random_secret()?;
+        keychain("store")?
+            .set_password(&passphrase)
+            .map_err(|e| format!("Trousseau : {e}"))?;
+
+        let client = Client::builder()
+            .homeserver_url(&config.server.homeserver)
+            .sqlite_store(&dir, Some(&passphrase))
+            .build()
+            .await
+            .map_err(|e| format!("serveur : {e}"))?;
+
+        let (redirect, redirected) = LocalServerBuilder::new()
+            .spawn()
+            .await
+            .map_err(|e| format!("serveur local de retour : {e}"))?;
+        let page = config
+            .client
+            .public_page
+            .parse()
+            .map_err(|e| format!("page du client invalide : {e}"))?;
+        let metadata = ClientMetadata {
+            client_name: Some(Localized::new(CLIENT_NAME.to_owned(), [])),
+            ..ClientMetadata::new(
+                ApplicationType::Native,
+                vec![OAuthGrantType::AuthorizationCode {
+                    redirect_uris: vec![redirect.clone()],
+                }],
+                Localized::new(page, []),
+            )
+        };
+        let metadata = Raw::new(&metadata).map_err(|e| e.to_string())?;
+        let oauth = client.oauth();
+        let auth = oauth
+            .login(redirect, None, Some(metadata.into()), None)
+            .build()
+            .await
+            .map_err(|e| format!("MAS : {e}"))?;
+        open(auth.url.as_str())?;
+        let query = redirected
+            .await
+            .ok_or_else(|| "le navigateur n'est pas revenu".to_owned())?;
+        oauth
+            .finish_login(UrlOrQuery::Query(query.0))
+            .await
+            .map_err(|e| format!("connexion refusée : {e}"))?;
+        let session = oauth
+            .full_session()
+            .ok_or_else(|| "session absente après la connexion".to_owned())?;
+        save_session(&session)?;
+        Ok(session.user.meta.user_id.to_string())
+    })
+}
+
+/// Fonction qui applique un changement au moteur partagé (et le diffuse).
+pub type Apply = Arc<dyn Fn(Box<dyn FnOnce(&mut Engine) + Send>) + Send + Sync>;
+
+/// Démarre la session dans un fil à part : restauration depuis le Trousseau,
+/// chargement des salons, puis synchronisation continue. Renvoie de quoi
+/// transmettre les commandes des fenêtres (envois) au serveur.
+pub fn start(config: Config, apply: Apply) -> impl Fn(&Command) + Send + 'static {
+    let (tx, rx) = mpsc::unbounded_channel::<Command>();
+    std::thread::spawn(move || {
+        let Ok(rt) = runtime() else { return };
+        // Une erreur arrête la synchronisation ; les fenêtres gardent ce qui est chargé.
+        let _ = rt.block_on(run(config, apply, rx));
+    });
+    move |command: &Command| {
+        let _ = tx.send(command.clone());
+    }
+}
+
+async fn run(
+    config: Config,
+    apply: Apply,
+    mut outbox: mpsc::UnboundedReceiver<Command>,
+) -> Result<(), String> {
+    let passphrase = keychain("store")?
+        .get_password()
+        .map_err(|e| format!("Trousseau : {e}"))?;
+    let session = load_session()?;
+    let client = Client::builder()
+        .homeserver_url(&config.server.homeserver)
+        .sqlite_store(store_dir()?, Some(&passphrase))
+        .build()
+        .await
+        .map_err(|e| e.to_string())?;
+    client
+        .oauth()
+        .restore_session(session, RoomLoadSettings::default())
+        .await
+        .map_err(|e| e.to_string())?;
+
+    // Jetons renouvelés : la nouvelle session remplace l'ancienne dans le Trousseau.
+    let watcher = client.clone();
+    tokio::spawn(async move {
+        let mut changes = watcher.subscribe_to_session_changes();
+        while let Ok(change) = changes.recv().await {
+            if matches!(change, SessionChange::TokensRefreshed)
+                && let Some(session) = watcher.oauth().full_session()
+            {
+                let _ = save_session(&session);
+            }
+        }
+    });
+
+    let me = client.user_id().map(|u| u.to_string()).unwrap_or_default();
+    let my_name = client
+        .account()
+        .get_display_name()
+        .await
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| me.clone());
+    apply(Box::new(move |e| e.set_me(UserId(me), &my_name)));
+
+    // Premier tour de synchronisation : la liste des salons ; puis l'historique
+    // récent de chacun, marqué comme lu (les accusés du serveur viendront).
+    let first = client
+        .sync_once(SyncSettings::default())
+        .await
+        .map_err(|e| e.to_string())?;
+    for room in client.joined_rooms() {
+        load_room(&room, &apply).await;
+    }
+
+    // Envois des fenêtres vers le serveur.
+    let sender = client.clone();
+    tokio::spawn(async move {
+        while let Some(command) = outbox.recv().await {
+            if let Command::Send { target, body } = command {
+                let _ = send(&sender, &target, &body).await;
+            }
+        }
+    });
+
+    // Synchronisation continue : nouveaux salons et nouveaux messages.
+    let settings = SyncSettings::default().token(first.next_batch);
+    let syncing = client.clone();
+    client
+        .sync_with_callback(settings, move |response| {
+            let client = syncing.clone();
+            let apply = Arc::clone(&apply);
+            async move {
+                for (room_id, update) in response.rooms.joined {
+                    let Some(room) = client.get_room(&room_id) else {
+                        continue;
+                    };
+                    upsert_room(&room, &apply).await;
+                    for event in &update.timeline.events {
+                        push(&room, event, &apply).await;
+                    }
+                }
+                LoopCtrl::Continue
+            }
+        })
+        .await
+        .map_err(|e| e.to_string())
+}
+
+async fn upsert_room(room: &Room, apply: &Apply) {
+    let id = RoomId(room.room_id().to_string());
+    let name = room
+        .display_name()
+        .await
+        .map(|n| n.to_string())
+        .unwrap_or_else(|_| id.0.clone());
+    let topic = room.topic().unwrap_or_default();
+    apply(Box::new(move |e| e.upsert_room(id, &name, &topic)));
+}
+
+async fn load_room(room: &Room, apply: &Apply) {
+    upsert_room(room, apply).await;
+    let mut options = MessagesOptions::backward();
+    options.limit = UInt::from(HISTORY);
+    if let Ok(messages) = room.messages(options).await {
+        // Du plus récent au plus ancien : remis dans l'ordre, les racines de
+        // fil arrivent avant leurs réponses.
+        for event in messages.chunk.iter().rev() {
+            push(room, event, apply).await;
+        }
+    }
+    let id = RoomId(room.room_id().to_string());
+    apply(Box::new(move |e| {
+        let _ = e.mark_room_read(&id);
+    }));
+}
+
+/// Un événement du serveur vers le moteur (messages seulement ; les
+/// modifications, réactions et changements d'état sont ignorés pour l'instant).
+async fn push(room: &Room, event: &TimelineEvent, apply: &Apply) {
+    let Some((message, root)) = decode(event) else {
+        return;
+    };
+    let sender = message.sender.clone();
+    let name = match room.get_member_no_sync(&sender_id(&sender)).await {
+        Ok(Some(member)) => member.display_name().map(str::to_owned),
+        _ => None,
+    };
+    let id = RoomId(room.room_id().to_string());
+    apply(Box::new(move |e| {
+        if let Some(name) = name
+            && e.display_name(&sender) != name
+        {
+            e.add_member(sender, &name);
+        }
+        let _ = e.receive_event(&id, message, root.as_ref());
+    }));
+}
+
+fn sender_id(user: &UserId) -> matrix_sdk::ruma::OwnedUserId {
+    matrix_sdk::ruma::OwnedUserId::try_from(user.0.as_str())
+        .unwrap_or_else(|_| matrix_sdk::ruma::owned_user_id!("@inconnu:invalid"))
+}
+
+fn decode(event: &TimelineEvent) -> Option<(Message, Option<EventId>)> {
+    let any = event.raw().deserialize().ok()?;
+    let id = EventId(any.event_id().to_string());
+    let sender = UserId(any.sender().to_string());
+    let minute = local_minute(u64::from(any.origin_server_ts().as_secs()));
+    let (body, root) = match any {
+        AnySyncTimelineEvent::MessageLike(AnySyncMessageLikeEvent::RoomMessage(
+            SyncMessageLikeEvent::Original(e),
+        )) => {
+            let root = match &e.content.relates_to {
+                Some(Relation::Replacement(_)) => return None,
+                Some(Relation::Thread(t)) => Some(EventId(t.event_id.to_string())),
+                _ => None,
+            };
+            (e.content.body().to_owned(), root)
+        }
+        AnySyncTimelineEvent::MessageLike(AnySyncMessageLikeEvent::RoomEncrypted(
+            SyncMessageLikeEvent::Original(e),
+        )) => {
+            let root = match &e.content.relates_to {
+                Some(EncryptedRelation::Replacement(_)) => return None,
+                Some(EncryptedRelation::Thread(t)) => Some(EventId(t.event_id.to_string())),
+                _ => None,
+            };
+            (
+                "🔒 Message chiffré, illisible sur ce nouvel appareil (vérification à venir)"
+                    .to_owned(),
+                root,
+            )
+        }
+        _ => return None,
+    };
+    Some((
+        Message {
+            id,
+            sender,
+            body,
+            minute,
+            pending: false,
+        },
+        root,
+    ))
+}
+
+async fn send(client: &Client, target: &Target, body: &str) -> Result<(), String> {
+    let room_id = OwnedRoomId::try_from(target.room().0.as_str()).map_err(|e| e.to_string())?;
+    let room = client.get_room(&room_id).ok_or("salon inconnu")?;
+    let mut content = RoomMessageEventContent::text_plain(body);
+    if let Target::Thread(_, root) = target {
+        let root = OwnedEventId::try_from(root.0.as_str()).map_err(|e| e.to_string())?;
+        content.relates_to = Some(Relation::Thread(Thread::without_fallback(root)));
+    }
+    room.send(content).await.map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// Minutes depuis minuit, heure locale.
+fn local_minute(secs: u64) -> u32 {
+    let t = secs as libc::time_t;
+    // SAFETY : `localtime_r` remplit la structure fournie, sans état partagé.
+    let tm = unsafe {
+        let mut tm: libc::tm = std::mem::zeroed();
+        libc::localtime_r(&t, &mut tm);
+        tm
+    };
+    (tm.tm_hour * 60 + tm.tm_min) as u32
+}
+
+fn runtime() -> Result<tokio::runtime::Runtime, String> {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|e| e.to_string())
+}
+
+/// Base locale du SDK (un seul compte) : `~/Library/Application Support/…/store`.
+fn store_dir() -> Result<PathBuf, String> {
+    let home = std::env::var_os("HOME").ok_or("HOME absent")?;
+    Ok(PathBuf::from(home).join("Library/Application Support/matrix-terminal-client/store"))
+}
+
+fn create_private_dir(dir: &std::path::Path) -> Result<(), String> {
+    use std::os::unix::fs::DirBuilderExt;
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(dir)
+        .map_err(|e| format!("{} : {e}", dir.display()))
+}
+
+fn keychain(account: &str) -> Result<keyring::Entry, String> {
+    keyring::Entry::new(KEYCHAIN_SERVICE, account).map_err(|e| format!("Trousseau : {e}"))
+}
+
+fn save_session(session: &OAuthSession) -> Result<(), String> {
+    let json = serde_json::to_string(session).map_err(|e| e.to_string())?;
+    keychain("session")?
+        .set_password(&json)
+        .map_err(|e| format!("Trousseau : {e}"))
+}
+
+fn load_session() -> Result<OAuthSession, String> {
+    let json = keychain("session")?
+        .get_password()
+        .map_err(|e| format!("session absente du Trousseau : {e}"))?;
+    serde_json::from_str(&json).map_err(|e| e.to_string())
+}
+
+/// 32 octets aléatoires, en hexadécimal.
+fn random_secret() -> Result<String, String> {
+    use std::io::Read;
+    let mut bytes = [0u8; 32];
+    std::fs::File::open("/dev/urandom")
+        .and_then(|mut f| f.read_exact(&mut bytes))
+        .map_err(|e| e.to_string())?;
+    Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
 }

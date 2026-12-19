@@ -68,11 +68,15 @@ pub fn main_block_file() -> PathBuf {
     socket_path().with_file_name("main-block")
 }
 
-/// État du moteur partagé (fictif au jalon 1).
+/// Commandes transmises au serveur Matrix (mode réel).
+pub type Outbox = Box<dyn Fn(&Command) + Send>;
+
+/// État du moteur partagé : fictif (démo) ou relié à un vrai serveur.
 pub struct Host {
     pub engine: Engine,
-    question: EventId,
+    question: Option<EventId>,
     demo_count: u32,
+    outbox: Option<Outbox>,
 }
 
 impl Host {
@@ -80,24 +84,60 @@ impl Host {
         let (engine, question) = demo::engine();
         Host {
             engine,
-            question,
+            question: Some(question),
             demo_count: 0,
+            outbox: None,
+        }
+    }
+
+    /// Moteur relié à un serveur : il part vide, la synchronisation le remplit
+    /// (par [`Feed`]) et les envois partent par `outbox`.
+    pub fn live(engine: Engine, outbox: Outbox) -> Self {
+        Host {
+            engine,
+            question: None,
+            demo_count: 0,
+            outbox: Some(outbox),
         }
     }
 
     pub fn handle(&mut self, action: &Action) {
         match action {
             Action::Engine(command) => {
-                let _ = self.engine.apply(command);
+                // Appliqué tout de suite (écho local), puis transmis au serveur.
+                let ok = self.engine.apply(command).is_ok();
+                if ok && let Some(outbox) = &self.outbox {
+                    outbox(command);
+                }
             }
             Action::DemoLateReply => {
-                demo::late_reply(&mut self.engine, &self.question, self.demo_count);
-                self.demo_count += 1;
+                if let Some(question) = &self.question {
+                    demo::late_reply(&mut self.engine, question, self.demo_count);
+                    self.demo_count += 1;
+                }
             }
             Action::DemoNewMessage(room) => {
-                demo::new_message(&mut self.engine, room, self.demo_count);
-                self.demo_count += 1;
+                if self.question.is_some() {
+                    demo::new_message(&mut self.engine, room, self.demo_count);
+                    self.demo_count += 1;
+                }
             }
+        }
+    }
+}
+
+/// Accès au moteur partagé pour ce qui arrive d'ailleurs que des fenêtres (la
+/// synchronisation Matrix) : chaque changement est diffusé à toutes.
+#[derive(Clone)]
+pub struct Feed(Arc<Mutex<Shared>>);
+
+impl Feed {
+    pub fn update(&self, f: impl FnOnce(&mut Engine)) {
+        let Ok(mut s) = self.0.lock() else { return };
+        let before = s.host.engine.revision();
+        f(&mut s.host.engine);
+        if s.host.engine.revision() != before {
+            broadcast(&mut s, u64::MAX, true);
         }
     }
 }
@@ -114,8 +154,9 @@ struct Shared {
 }
 
 /// Lance le moteur partagé sur `path` et sert les fenêtres jusqu'à ce qu'aucune
-/// ne soit plus connectée depuis [`IDLE_EXIT`].
-pub fn serve(path: &Path) -> std::io::Result<()> {
+/// ne soit plus connectée depuis [`IDLE_EXIT`]. `make` fournit l'état de départ
+/// et reçoit un [`Feed`] pour les mises à jour venues du serveur.
+pub fn serve(path: &Path, make: impl FnOnce(Feed) -> Host) -> std::io::Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::DirBuilder::new()
             .recursive(true)
@@ -132,10 +173,17 @@ pub fn serve(path: &Path) -> std::io::Result<()> {
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
 
     let shared = Arc::new(Mutex::new(Shared {
-        host: Host::demo(),
+        host: Host::live(
+            Engine::new(engine::UserId(String::new()), ""),
+            Box::new(|_| {}),
+        ),
         peers: HashMap::new(),
         next_peer: 0,
     }));
+    let host = make(Feed(Arc::clone(&shared)));
+    if let Ok(mut s) = shared.lock() {
+        s.host = host;
+    }
     watch_idle(Arc::clone(&shared), path.to_owned());
 
     for stream in listener.incoming() {
@@ -331,7 +379,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("link-test-{}", std::process::id()));
         let path = dir.join("engine.sock");
         let server_path = path.clone();
-        std::thread::spawn(move || serve(&server_path));
+        std::thread::spawn(move || serve(&server_path, |_| Host::demo()));
         let (tx_a, rx_a) = mpsc::channel();
         let (tx_b, rx_b) = mpsc::channel();
         let (mut a, engine_a) =

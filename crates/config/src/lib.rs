@@ -19,6 +19,16 @@ pub const DEFAULT_PUBLIC_PAGE: &str = "https://github.com/PierreCsn/matrix-termi
 pub struct Config {
     pub server: Server,
     pub client: Client,
+    /// Compte connecté, après la connexion SSO. La session elle-même (jetons)
+    /// est dans le Trousseau, jamais ici.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<Account>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Account {
+    /// Identifiant Matrix (`@nom:serveur`).
+    pub user: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -125,6 +135,9 @@ mod tests {
             client: Client {
                 public_page: DEFAULT_PUBLIC_PAGE.into(),
             },
+            account: Some(Account {
+                user: "@moi:exemple.org".into(),
+            }),
         };
         save(&path, &config).unwrap();
         assert_eq!(load(&path).unwrap(), Some(config));

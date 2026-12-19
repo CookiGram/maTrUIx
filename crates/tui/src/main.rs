@@ -44,8 +44,33 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.first().map(String::as_str) == Some("--engine-server") {
-        // Processus du moteur partagé, lancé par la première fenêtre.
-        link::serve(&link::socket_path())?;
+        // Processus du moteur partagé, lancé par la première fenêtre : relié au
+        // serveur Matrix si un compte est connecté, sinon la maquette fictive.
+        let path = args
+            .get(1)
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(link::socket_path);
+        let account = config::path()
+            .ok()
+            .and_then(|p| config::load(&p).ok().flatten())
+            .filter(|c| c.account.is_some());
+        link::serve(&path, move |feed| match account {
+            Some(config) => {
+                let user = config
+                    .account
+                    .as_ref()
+                    .map(|a| a.user.clone())
+                    .unwrap_or_default();
+                let apply: session::Apply =
+                    std::sync::Arc::new(move |change| feed.update(move |e| change(e)));
+                let outbox = session::start(config, apply);
+                link::Host::live(
+                    engine::Engine::new(engine::UserId(user.clone()), &user),
+                    Box::new(outbox),
+                )
+            }
+            None => link::Host::demo(),
+        })?;
         return Ok(());
     }
     let open = parse_args(args.into_iter())?;
@@ -64,26 +89,48 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Première connexion : sans fichier de configuration, la fenêtre principale
     // lance l'assistant, qui l'écrit. Fichier présent : pas d'assistant.
     let mut setup_note = None;
-    if open.is_none() {
-        let path = config::path()?;
-        match config::load(&path) {
-            Ok(Some(_)) => {}
-            Ok(None) => match wizard::run(&mut terminal, &path)? {
+    let config_path = config::path()?;
+    let mut settings = match config::load(&config_path) {
+        Ok(found) => found,
+        Err(e) => {
+            setup_note = Some(format!("Configuration illisible : {e}"));
+            None
+        }
+    };
+    if open.is_none() && setup_note.is_none() {
+        // Pas de fichier : assistant ; pas encore de compte : connexion SSO.
+        if settings.is_none() {
+            match wizard::run(&mut terminal, &config_path)? {
+                wizard::Outcome::Saved(config) => settings = Some(config),
+                wizard::Outcome::Quit => {
+                    ratatui::restore();
+                    return Ok(());
+                }
+            }
+        }
+        if let Some(config) = settings.clone().filter(|c| c.account.is_none()) {
+            match wizard::login(&mut terminal, &config_path, config)? {
                 wizard::Outcome::Saved(config) => {
-                    setup_note = Some(format!(
-                        "Serveur {} enregistré dans {}. Connexion SSO : prochaine étape.",
-                        config.server.name,
-                        path.display()
-                    ));
+                    setup_note = config
+                        .account
+                        .as_ref()
+                        .map(|a| format!("Connecté : {}", a.user));
+                    settings = Some(config);
                 }
                 wizard::Outcome::Quit => {
                     ratatui::restore();
                     return Ok(());
                 }
-            },
-            Err(e) => setup_note = Some(format!("Configuration illisible : {e}")),
+            }
         }
     }
+    // Compte connecté : moteur relié au serveur (socket à part de la maquette).
+    let live = settings.as_ref().is_some_and(|c| c.account.is_some());
+    let socket = if live {
+        link::socket_path().with_file_name("live.sock")
+    } else {
+        link::socket_path()
+    };
 
     // Écran d'ouverture (fenêtre principale seulement) : le cochon s'affiche tout
     // de suite, le chargement se fait derrière, puis la pluie révèle l'interface.
@@ -98,9 +145,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let start = vec![
         std::env::current_exe()?.to_string_lossy().into_owned(),
         "--engine-server".to_owned(),
+        socket.to_string_lossy().into_owned(),
     ];
-    let connected =
-        link::Client::connect(&link::socket_path(), &start, wake_tx.clone(), Wake::Engine);
+    let connected = link::Client::connect(&socket, &start, wake_tx.clone(), Wake::Engine);
     let (engine, backend, warning) = match connected {
         Ok((client, engine)) => (engine, Backend::Shared(client), None),
         Err(e) => {

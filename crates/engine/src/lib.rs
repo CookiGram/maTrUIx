@@ -22,8 +22,11 @@ pub struct Message {
     pub id: EventId,
     pub sender: UserId,
     pub body: String,
-    /// Heure d'envoi, en minutes depuis minuit (horloge fictive).
+    /// Heure d'envoi, en minutes depuis minuit (heure locale).
     pub minute: u32,
+    /// Envoyé depuis ce client, pas encore revenu du serveur (écho local).
+    #[serde(default)]
+    pub pending: bool,
 }
 
 impl Message {
@@ -62,6 +65,13 @@ impl Room {
 
     /// Messages de la conversation principale, dans l'ordre chronologique.
     /// Un message parent de fil y reste à sa place, quelle que soit l'activité du fil.
+    fn find_mut(&mut self, id: &EventId) -> Option<&mut Message> {
+        self.main
+            .iter_mut()
+            .chain(self.threads.values_mut().flatten())
+            .find(|m| &m.id == id)
+    }
+
     pub fn main(&self) -> &[Message] {
         &self.main
     }
@@ -264,6 +274,7 @@ impl Engine {
             sender,
             body: body.to_owned(),
             minute: self.minute,
+            pending: false,
         };
         let room = self.room_mut(room)?;
         match thread_root {
@@ -291,15 +302,112 @@ impl Engine {
         Ok(id)
     }
 
-    /// Envoie le texte à la cible (salon ou fil) et vide son brouillon.
+    /// Envoie le texte à la cible (salon ou fil) et vide son brouillon. Le
+    /// message reste « en attente » jusqu'à son retour par le serveur.
     pub fn send(&mut self, target: &Target, body: &str) -> Result<EventId, EngineError> {
         let me = self.me.clone();
         let id = match target {
             Target::Room(room) => self.receive(room, me, body, None)?,
             Target::Thread(room, root) => self.receive(room, me, body, Some(root))?,
         };
+        if let Ok(room) = self.room_mut(target.room())
+            && let Some(m) = room.find_mut(&id)
+        {
+            m.pending = true;
+        }
         self.drafts.remove(target);
         Ok(id)
+    }
+
+    /// Identité du compte connecté (remplace celle de départ).
+    pub fn set_me(&mut self, me: UserId, name: &str) {
+        self.display_names.insert(me.clone(), name.to_owned());
+        self.me = me;
+        self.revision += 1;
+    }
+
+    /// Crée le salon s'il n'existe pas, sinon met à jour son nom et son sujet.
+    pub fn upsert_room(&mut self, id: RoomId, name: &str, topic: &str) {
+        match self.rooms.iter_mut().find(|r| r.id == id) {
+            Some(room) => {
+                if room.name == name && room.topic == topic {
+                    return;
+                }
+                room.name = name.to_owned();
+                room.topic = topic.to_owned();
+            }
+            None => {
+                let mut room = Room::new(id, name.to_owned());
+                room.topic = topic.to_owned();
+                self.rooms.push(room);
+            }
+        }
+        self.revision += 1;
+    }
+
+    /// Un événement venu du serveur, avec son identifiant et son heure. Ignoré
+    /// s'il est déjà connu ; s'il est à soi, il remplace l'écho local du même
+    /// texte. Une réponse dont la racine n'est pas chargée va dans la
+    /// conversation principale.
+    pub fn receive_event(
+        &mut self,
+        room: &RoomId,
+        event: Message,
+        thread_root: Option<&EventId>,
+    ) -> Result<(), EngineError> {
+        let me = self.me.clone();
+        let room = self.room_mut(room)?;
+        if room.find_mut(&event.id).is_some() {
+            return Ok(());
+        }
+        let root = thread_root.filter(|r| room.main_index(r).is_some());
+        let mine = event.sender == me;
+        {
+            let list = match root {
+                None => &mut room.main,
+                Some(r) => room.threads.entry(r.clone()).or_default(),
+            };
+            if mine && let Some(echo) = list.iter_mut().find(|m| m.pending && m.body == event.body)
+            {
+                echo.id = event.id;
+                echo.minute = event.minute;
+                echo.pending = false;
+                self.revision += 1;
+                return Ok(());
+            }
+        }
+        match root {
+            None => {
+                room.main.push(event);
+                if mine {
+                    room.read_main = room.main.len();
+                }
+            }
+            Some(r) => {
+                let replies = room.threads.entry(r.clone()).or_default();
+                replies.push(event);
+                let len = replies.len();
+                if mine {
+                    room.read_threads.insert(r.clone(), len);
+                }
+            }
+        }
+        self.revision += 1;
+        Ok(())
+    }
+
+    /// Tout le salon est lu (historique chargé au démarrage).
+    pub fn mark_room_read(&mut self, room: &RoomId) -> Result<(), EngineError> {
+        let room = self.room_mut(room)?;
+        room.read_main = room.main.len();
+        let counts: Vec<(EventId, usize)> = room
+            .threads
+            .iter()
+            .map(|(k, v)| (k.clone(), v.len()))
+            .collect();
+        room.read_threads.extend(counts);
+        self.revision += 1;
+        Ok(())
     }
 
     /// Marque comme lu jusqu'au message `up_to` inclus. La position de lecture n'avance que.
@@ -438,5 +546,49 @@ mod tests {
         );
         let ailleurs = RoomId("!z".into());
         assert!(engine.send(&Target::Room(ailleurs), "x").is_err());
+    }
+
+    #[test]
+    fn evenements_du_serveur() {
+        let me = UserId("@moi:test".into());
+        let mut e = Engine::new(me.clone(), "Moi");
+        let room = RoomId("!r:test".into());
+        e.upsert_room(room.clone(), "Salon", "Sujet");
+        let msg = |id: &str, who: &UserId, body: &str| Message {
+            id: EventId(id.into()),
+            sender: who.clone(),
+            body: body.into(),
+            minute: 600,
+            pending: false,
+        };
+        let bob = UserId("@bob:test".into());
+        e.receive_event(&room, msg("$a", &bob, "racine"), None)
+            .unwrap();
+        // Doublon ignoré.
+        e.receive_event(&room, msg("$a", &bob, "racine"), None)
+            .unwrap();
+        assert_eq!(e.room(&room).unwrap().main().len(), 1);
+        // Réponse dont la racine n'est pas chargée : dans la conversation principale.
+        e.receive_event(
+            &room,
+            msg("$b", &bob, "orpheline"),
+            Some(&EventId("$x".into())),
+        )
+        .unwrap();
+        assert_eq!(e.room(&room).unwrap().main().len(), 2);
+        // Écho local remplacé par l'événement du serveur, sans doublon.
+        let target = Target::Thread(room.clone(), EventId("$a".into()));
+        e.send(&target, "ma réponse").unwrap();
+        assert!(e.room(&room).unwrap().thread(&EventId("$a".into()))[0].pending);
+        e.receive_event(
+            &room,
+            msg("$c", &me, "ma réponse"),
+            Some(&EventId("$a".into())),
+        )
+        .unwrap();
+        let thread = e.room(&room).unwrap().thread(&EventId("$a".into()));
+        assert_eq!(thread.len(), 1);
+        assert_eq!(thread[0].id, EventId("$c".into()));
+        assert!(!thread[0].pending);
     }
 }

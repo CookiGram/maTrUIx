@@ -180,6 +180,7 @@ impl Wizard {
             client: config::Client {
                 public_page: self.page.trim().to_owned(),
             },
+            account: None,
         })
     }
 
@@ -387,4 +388,148 @@ fn pair(label: &str, value: &str) -> Line<'static> {
         Span::styled(format!("{label:<15}"), Style::new().fg(theme::DIM)),
         Span::styled(value.to_owned(), Style::new().fg(theme::TEXT)),
     ])
+}
+
+#[derive(Clone, PartialEq, Eq)]
+enum LoginState {
+    Ready,
+    Waiting,
+    Failed(String),
+}
+
+/// Écran de connexion : ouvre la page de connexion de MAS (ton SSO) dans le
+/// navigateur et attend le retour. En cas de succès, le compte est noté dans le
+/// fichier de configuration (la session, elle, va dans le Trousseau).
+pub fn login(
+    terminal: &mut DefaultTerminal,
+    path: &Path,
+    config: Config,
+) -> std::io::Result<Outcome> {
+    let mut state = LoginState::Ready;
+    let mut pending: Option<Receiver<Result<String, String>>> = None;
+    let mut dirty = true;
+    loop {
+        if dirty {
+            terminal.draw(|f| draw_login(f, &config, &state))?;
+            dirty = false;
+        }
+        if let Some(result) = pending.as_ref().and_then(|rx| rx.try_recv().ok()) {
+            pending = None;
+            match result {
+                Ok(user) => {
+                    let mut config = config.clone();
+                    config.account = Some(config::Account { user });
+                    return match config::save(path, &config) {
+                        Ok(()) => Ok(Outcome::Saved(config)),
+                        Err(e) => {
+                            state = LoginState::Failed(format!("Écriture impossible : {e}"));
+                            dirty = true;
+                            continue;
+                        }
+                    };
+                }
+                Err(e) => state = LoginState::Failed(e),
+            }
+            dirty = true;
+        }
+        let wait = Duration::from_millis(if pending.is_some() { 100 } else { 500 });
+        if !event::poll(wait)? {
+            continue;
+        }
+        match event::read()? {
+            Event::Key(key) if key.kind == KeyEventKind::Press => {
+                let ctrl_c =
+                    key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c');
+                match key.code {
+                    _ if ctrl_c => return Ok(Outcome::Quit),
+                    KeyCode::Esc => return Ok(Outcome::Quit),
+                    KeyCode::Enter if pending.is_none() => {
+                        let (tx, rx) = mpsc::channel();
+                        let config = config.clone();
+                        std::thread::spawn(move || {
+                            let result = session::login(&config, |url| {
+                                rex_adapter::open_url(url).map_err(|e| e.to_string())
+                            });
+                            let _ = tx.send(result);
+                        });
+                        pending = Some(rx);
+                        state = LoginState::Waiting;
+                        dirty = true;
+                    }
+                    _ => {}
+                }
+            }
+            Event::Resize(..) => dirty = true,
+            _ => {}
+        }
+    }
+}
+
+fn draw_login(f: &mut Frame, config: &Config, state: &LoginState) {
+    let area = f.area();
+    f.render_widget(Clear, area);
+    f.render_widget(Block::new().style(Style::new().bg(theme::APP_BG)), area);
+    let w = area.width.saturating_sub(4).min(76);
+    let h = area.height.saturating_sub(2).min(16);
+    let card = Rect::new((area.width - w) / 2, (area.height - h) / 2, w, h);
+    let block = Block::bordered()
+        .border_type(BorderType::Rounded)
+        .border_style(Style::new().fg(theme::ACCENT))
+        .style(Style::new().bg(theme::CARD_BG))
+        .title(Line::from(vec![
+            Span::styled(
+                " maTrUIx ",
+                Style::new().fg(OK).add_modifier(Modifier::BOLD),
+            ),
+            Span::styled("· connexion ", Style::new().fg(theme::TEXT)),
+        ]));
+    let inner = block.inner(card).inner(ratatui::layout::Margin::new(2, 1));
+    f.render_widget(block, card);
+
+    let mut lines = vec![
+        text(&format!("Connexion à « {} »", config.server.name)),
+        Line::raw(""),
+        dim("Par ton SSO, dans le navigateur : aucun mot de passe n'est saisi ici."),
+        dim("Pour les premiers essais, connecte-toi avec le compte de test."),
+        Line::raw(""),
+    ];
+    match state {
+        LoginState::Ready => {}
+        LoginState::Waiting => {
+            lines.push(Line::styled(
+                "Page de connexion ouverte dans le navigateur : termine la connexion là-bas…",
+                Style::new().fg(theme::UNREAD),
+            ));
+        }
+        LoginState::Failed(e) => {
+            lines.push(Line::styled(format!("✗ {e}"), Style::new().fg(BAD)));
+        }
+    }
+    let body = Rect::new(
+        inner.x,
+        inner.y,
+        inner.width,
+        inner.height.saturating_sub(1),
+    );
+    f.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), body);
+    let hints: &[(&str, &str)] = match state {
+        LoginState::Ready => &[("entrée", "ouvrir le navigateur"), ("échap", "quitter")],
+        LoginState::Waiting => &[("échap", "quitter")],
+        LoginState::Failed(_) => &[("entrée", "réessayer"), ("échap", "quitter")],
+    };
+    let mut spans = Vec::new();
+    for (k, label) in hints {
+        spans.push(Span::styled(
+            format!("{k} "),
+            Style::new().fg(theme::ACCENT),
+        ));
+        spans.push(Span::styled(
+            format!("{label}   "),
+            Style::new().fg(theme::DIM),
+        ));
+    }
+    f.render_widget(
+        Paragraph::new(Line::from(spans)),
+        Rect::new(inner.x, inner.bottom().saturating_sub(1), inner.width, 1),
+    );
 }
