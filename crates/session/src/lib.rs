@@ -157,7 +157,10 @@ pub fn login(
 }
 
 /// Fonction qui applique un changement au moteur partagé (et le diffuse).
-pub type Apply = Arc<dyn Fn(Box<dyn FnOnce(&mut Engine) + Send>) + Send + Sync>;
+pub type Apply = Arc<dyn Fn(Change) + Send + Sync>;
+
+/// Une modification du moteur.
+pub type Change = Box<dyn FnOnce(&mut Engine) + Send>;
 
 /// Démarre la session dans un fil à part : restauration depuis le Trousseau,
 /// chargement des salons, puis synchronisation continue. Renvoie de quoi
@@ -480,17 +483,27 @@ async fn load_cached(room: &Room, apply: &Apply, first: bool) {
             known = cache.events().await.map(|e| e.len()).unwrap_or(known);
         }
     }
+    // Tout le salon d'un coup (et marqué lu dans la même modification au
+    // premier passage) : les fenêtres ne voient pas défiler des non-lus
+    // transitoires, que Rex signalerait chacun (bip).
+    let mut changes = Vec::new();
     if let Ok(events) = cache.events().await {
         for event in &events {
-            push(room, event, apply).await;
+            changes.extend(prepare(room, event, apply).await);
         }
     }
-    if first {
-        let id = RoomId(room.room_id().to_string());
-        apply(Box::new(move |e| {
-            let _ = e.mark_room_read(&id);
-        }));
+    let id = RoomId(room.room_id().to_string());
+    if changes.is_empty() && !first {
+        return;
     }
+    apply(Box::new(move |e| {
+        for change in changes {
+            change(e);
+        }
+        if first {
+            let _ = e.mark_room_read(&id);
+        }
+    }));
 }
 
 /// Historique récent demandé au serveur (après récupération des clés, pour
@@ -502,15 +515,19 @@ async fn load_room(room: &Room, apply: &Apply) {
     upsert_room(room, apply).await;
     let mut options = MessagesOptions::backward();
     options.limit = UInt::from(HISTORY);
+    let mut changes = Vec::new();
     if let Ok(messages) = room.messages(options).await {
         // Du plus récent au plus ancien : remis dans l'ordre, les racines de
         // fil arrivent avant leurs réponses.
         for event in messages.chunk.iter().rev() {
-            push(room, event, apply).await;
+            changes.extend(prepare(room, event, apply).await);
         }
     }
     let id = RoomId(room.room_id().to_string());
     apply(Box::new(move |e| {
+        for change in changes {
+            change(e);
+        }
         let _ = e.mark_room_read(&id);
     }));
 }
@@ -518,9 +535,15 @@ async fn load_room(room: &Room, apply: &Apply) {
 /// Un événement du serveur vers le moteur (messages seulement ; les
 /// modifications, réactions et changements d'état sont ignorés pour l'instant).
 async fn push(room: &Room, event: &TimelineEvent, apply: &Apply) {
-    let Some((message, root)) = decode(event) else {
-        return;
-    };
+    if let Some(change) = prepare(room, event, apply).await {
+        apply(change);
+    }
+}
+
+/// Modification du moteur qui ajoute un événement (avec le nom de l'auteur),
+/// sans l'appliquer : un chargement en applique plusieurs d'un coup.
+async fn prepare(room: &Room, event: &TimelineEvent, apply: &Apply) -> Option<Change> {
+    let (message, root) = decode(event)?;
     let sender = message.sender.clone();
     let name = match room.get_member_no_sync(&sender_id(&sender)).await {
         Ok(Some(member)) => {
@@ -537,14 +560,14 @@ async fn push(room: &Room, event: &TimelineEvent, apply: &Apply) {
         _ => None,
     };
     let id = RoomId(room.room_id().to_string());
-    apply(Box::new(move |e| {
+    Some(Box::new(move |e| {
         if let Some(name) = name
             && e.display_name(&sender) != name
         {
             e.add_member(sender, &name);
         }
         let _ = e.receive_event(&id, message, root.as_ref());
-    }));
+    }))
 }
 
 fn sender_id(user: &UserId) -> matrix_sdk::ruma::OwnedUserId {
