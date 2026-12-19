@@ -510,17 +510,17 @@ fn draw_rooms(frame: &mut Frame, app: &App, area: Rect) -> Rect {
 
     // Repères discrets quand des conversations sont hors de la colonne.
     let visible = (usize::from(inner.height) + 1) / 3;
+    let below = total.saturating_sub(first + visible);
     let marks = [
-        (first > 0, area.y, format!(" ↑ {first} "), true),
+        (first, area.y, format!(" ↑ {first} ")),
         (
-            first + visible < total,
+            below,
             area.bottom().saturating_sub(1),
-            format!(" ↓ {} ", total - first - visible),
-            false,
+            format!(" ↓ {below} "),
         ),
     ];
-    for (show, y, label, _) in marks {
-        if show && area.width > 12 {
+    for (hidden, y, label) in marks {
+        if hidden > 0 && area.width > 12 {
             let w = Line::raw(label.as_str()).width() as u16;
             frame.render_widget(
                 Paragraph::new(Span::styled(label, Style::new().fg(theme::DIM))),
@@ -906,6 +906,18 @@ mod tests_rooms {
             None,
             Avatars::default(),
         )
+    }
+
+    #[test]
+    fn colonne_plus_haute_que_la_liste() {
+        // Toutes les conversations tiennent : aucun repère, aucun débordement.
+        let mut app = app();
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 40)).unwrap();
+        terminal.draw(|f| super::draw(f, &mut app)).unwrap();
+        app.start_search();
+        app.search_edit(|q| q.push_str("zzz"));
+        terminal.draw(|f| super::draw(f, &mut app)).unwrap();
     }
 
     #[test]
