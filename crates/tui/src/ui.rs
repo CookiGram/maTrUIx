@@ -26,11 +26,16 @@ pub mod theme {
     pub const BORDER: Color = Color::Rgb(72, 78, 94);
     pub const TEXT: Color = Color::Rgb(222, 226, 234);
     pub const OWN_EDGE: Color = Color::Rgb(150, 120, 200);
-    pub const CARD_BG: Color = Color::Rgb(40, 45, 57);
-    pub const OWN_CARD_BG: Color = Color::Rgb(47, 41, 64);
-    pub const CARD_BG_SEL: Color = Color::Rgb(52, 62, 84);
-    pub const THREAD_BG: Color = Color::Rgb(27, 31, 40);
-    pub const PANEL_SEL: Color = Color::Rgb(38, 48, 66);
+    // Fonds (palette « bleu nuit ») : fenêtre, colonnes, puis cartes plus claires.
+    pub const APP_BG: Color = Color::Rgb(16, 20, 31);
+    pub const SIDEBAR_BG: Color = Color::Rgb(22, 28, 44);
+    pub const TIMELINE_BG: Color = Color::Rgb(19, 24, 38);
+    pub const COMPOSER_BG: Color = Color::Rgb(27, 33, 51);
+    pub const CARD_BG: Color = Color::Rgb(41, 50, 72);
+    pub const OWN_CARD_BG: Color = Color::Rgb(53, 44, 80);
+    pub const CARD_BG_SEL: Color = Color::Rgb(52, 70, 104);
+    pub const THREAD_BG: Color = Color::Rgb(28, 35, 54);
+    pub const PANEL_SEL: Color = Color::Rgb(40, 54, 84);
     pub const KEY_BG: Color = Color::Rgb(58, 62, 76);
 }
 
@@ -179,8 +184,9 @@ fn render_avatar(frame: &mut Frame, app: &App, key: &str, size: AvatarSize, x: u
     }
 }
 
-fn panel(title: String, focused: bool) -> Block<'static> {
+fn panel(title: String, focused: bool, bg: Color) -> Block<'static> {
     Block::bordered()
+        .style(Style::new().bg(bg))
         .border_type(BorderType::Rounded)
         .border_style(Style::new().fg(if focused {
             theme::ACCENT
@@ -194,7 +200,11 @@ fn panel(title: String, focused: bool) -> Block<'static> {
 }
 
 fn draw_rooms(frame: &mut Frame, app: &App, area: Rect) -> Rect {
-    let block = panel(" Conversations ".into(), app.focus == Focus::Rooms);
+    let block = panel(
+        " Conversations ".into(),
+        app.focus == Focus::Rooms,
+        theme::SIDEBAR_BG,
+    );
     let panel_inner = block.inner(area);
     frame.render_widget(block, area);
 
@@ -209,7 +219,7 @@ fn draw_rooms(frame: &mut Frame, app: &App, area: Rect) -> Rect {
         let bg = if current {
             theme::PANEL_SEL
         } else {
-            Color::Reset
+            theme::SIDEBAR_BG
         };
         let unread = summary.unread_main > 0 || summary.unread_threads > 0;
         let mut name_style = Style::new().bg(bg);
@@ -310,6 +320,11 @@ fn key_hints(pairs: &[(&str, &str)]) -> Vec<Span<'static>> {
 }
 
 pub fn draw(frame: &mut Frame, app: &mut App) {
+    // Fond de toute la fenêtre, au lieu du noir du terminal.
+    frame.render_widget(
+        Block::new().style(Style::new().bg(theme::APP_BG)),
+        frame.area(),
+    );
     let [main, footer] =
         Layout::vertical([Constraint::Min(5), Constraint::Length(1)]).areas(frame.area());
     let [left, right] =
@@ -323,7 +338,11 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     let room_id = app.room_id().clone();
     let room = app.engine.room(&room_id).expect("salon connu");
     let ui = app.room_ui();
-    let block = panel(format!(" {} ", room.name), app.focus == Focus::Timeline);
+    let block = panel(
+        format!(" {} ", room.name),
+        app.focus == Focus::Timeline,
+        theme::TIMELINE_BG,
+    );
     let inner = block.inner(timeline_area);
     let height = usize::from(inner.height);
     let mut t = match app.style {
@@ -411,6 +430,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     let composing_room = app.composer.as_ref() == Some(&room_target);
     let draft = app.engine.draft(&room_target).to_owned();
     let composer_block = Block::bordered()
+        .style(Style::new().bg(theme::COMPOSER_BG))
         .border_type(BorderType::Rounded)
         .border_style(Style::new().fg(if composing_room {
             theme::ACCENT
