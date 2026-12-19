@@ -176,6 +176,10 @@ pub struct App {
     pub help: bool,
     /// Choix d'une réaction pour le message sélectionné (`+`).
     pub reacting: bool,
+    /// Emoji tapé ou collé dans le choix de réaction.
+    pub reaction_text: String,
+    /// Liens du message choisi, quand il y en a plusieurs (`u`).
+    pub links: Option<Vec<String>>,
     /// Modification ou suppression en cours de confirmation.
     pub dialog: Option<Dialog>,
     /// Relié à un vrai serveur (sinon : maquette fictive, touches F5 et F6).
@@ -226,6 +230,8 @@ impl App {
             recovery: None,
             space: None,
             reacting: false,
+            reaction_text: String::new(),
+            links: None,
             pending: None,
             quoting: None,
             help: false,
@@ -1100,7 +1106,37 @@ impl App {
     pub fn start_react(&mut self) {
         if self.selected_target().is_some() {
             self.reacting = true;
+            self.reaction_text.clear();
         }
+    }
+
+    /// `u` : ouvre le lien du message choisi (au choix s'il y en a plusieurs).
+    pub fn open_link(&mut self) {
+        let Some((target, _)) = self.selected_target() else {
+            return;
+        };
+        let Some(message) = self
+            .engine
+            .room(self.room_id())
+            .and_then(|r| r.find(&target))
+        else {
+            return;
+        };
+        let urls = crate::format::urls(&message.body);
+        match urls.len() {
+            0 => self.status = "Pas de lien dans ce message.".into(),
+            1 => self.open_url(&urls[0]),
+            _ => self.links = Some(urls),
+        }
+    }
+
+    /// Ouvre une adresse web dans le navigateur.
+    pub fn open_url(&mut self, url: &str) {
+        self.links = None;
+        self.status = match rex_adapter::open_url(url) {
+            Ok(()) => "Lien ouvert dans le navigateur.".into(),
+            Err(e) => format!("Lien non ouvert : {e}"),
+        };
     }
 
     /// Réagit avec l'emoji choisi ; s'il y était déjà de ma part, le retire.

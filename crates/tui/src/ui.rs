@@ -648,6 +648,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     draw_dialog(frame, app);
     draw_recovery(frame, app);
     draw_verify(frame, app);
+    draw_links(frame, app);
     draw_help(frame, app);
 }
 
@@ -683,10 +684,11 @@ const HELP: &[(&str, &[(&str, &str)])] = &[
         &[
             ("i", "écrire dans le salon (Échap pour finir)"),
             ("Ctrl+w Ctrl+u", "effacer le mot / la ligne en écrivant"),
-            ("+", "réagir (1 à 8)"),
+            ("+", "réagir (1 à 8, ou un emoji tapé)"),
             ("e", "modifier mon message"),
             ("Suppr  x", "supprimer"),
             ("y", "copier le texte du message"),
+            ("u", "ouvrir un lien du message"),
             ("a  d", "joindre un fichier / ouvrir la pièce jointe"),
         ],
     ),
@@ -856,13 +858,24 @@ fn draw_reactions(frame: &mut Frame, app: &App) {
         Style::new().fg(theme::dim()),
     ));
     let line = Line::from(spans);
+    let typed = Line::from(vec![
+        Span::styled(
+            " ou tape / colle un emoji : ",
+            Style::new().fg(theme::dim()),
+        ),
+        Span::styled(
+            format!("{}▏", app.reaction_text),
+            Style::new().fg(theme::text()),
+        ),
+        Span::styled(" Entrée", Style::new().fg(theme::dim())),
+    ]);
     let width = (line.width() as u16 + 4).min(frame.area().width);
     let area = frame.area();
     let card = Rect::new(
         area.x + area.width.saturating_sub(width) / 2,
-        area.bottom().saturating_sub(7),
+        area.bottom().saturating_sub(8),
         width,
-        3,
+        4,
     );
     frame.render_widget(ratatui::widgets::Clear, card);
     let block = Block::bordered()
@@ -871,7 +884,42 @@ fn draw_reactions(frame: &mut Frame, app: &App) {
         .style(Style::new().bg(theme::card_bg()));
     let inner = block.inner(card);
     frame.render_widget(block, card);
-    frame.render_widget(Paragraph::new(line), inner);
+    frame.render_widget(Paragraph::new(vec![line, typed]), inner);
+}
+
+/// Liens du message choisi, au choix (`u`).
+fn draw_links(frame: &mut Frame, app: &App) {
+    let Some(links) = &app.links else { return };
+    let mut lines = vec![Line::styled(
+        " Quel lien ouvrir ?",
+        Style::new().fg(theme::dim()),
+    )];
+    for (i, url) in links.iter().take(9).enumerate() {
+        lines.push(Line::from(vec![
+            Span::styled(
+                format!(" {} ", i + 1),
+                Style::new().fg(Color::Black).bg(theme::accent()),
+            ),
+            Span::styled(format!(" {url}"), Style::new().fg(theme::text())),
+        ]));
+    }
+    let area = frame.area();
+    let width = area.width.saturating_sub(4).min(90);
+    let height = lines.len() as u16 + 2;
+    let card = Rect::new(
+        area.x + area.width.saturating_sub(width) / 2,
+        area.bottom().saturating_sub(height + 4),
+        width,
+        height,
+    );
+    frame.render_widget(ratatui::widgets::Clear, card);
+    let block = Block::bordered()
+        .border_type(BorderType::Rounded)
+        .border_style(Style::new().fg(theme::accent()))
+        .style(Style::new().bg(theme::card_bg()));
+    let inner = block.inner(card);
+    frame.render_widget(block, card);
+    frame.render_widget(Paragraph::new(lines), inner);
 }
 
 /// Saisie de la clé de récupération : carte au centre, texte masqué.
@@ -1807,6 +1855,18 @@ mod tests_rooms {
         app.move_room(-100);
         app.answer_invite(false);
         assert!(app.engine.room(&id).is_none());
+    }
+
+    #[test]
+    fn reagir_avec_un_emoji_tape() {
+        let mut app = app();
+        app.start_react();
+        app.reaction_text.push('🦀');
+        let text = app.reaction_text.clone();
+        app.react_with(&text);
+        let room = app.engine.room(app.room_id()).unwrap();
+        let message = &room.main()[app.room_ui().selected];
+        assert!(message.reactions.iter().any(|r| r.key == "🦀"));
     }
 
     #[test]

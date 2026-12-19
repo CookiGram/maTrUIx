@@ -210,6 +210,17 @@ fn inline(text: &str, base: Kind) -> Vec<Piece> {
     pieces
 }
 
+/// Adresses web d'un message, dans l'ordre, sans doublon.
+pub fn urls(body: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for (text, is_link) in links(body) {
+        if is_link && !out.iter().any(|u| u == text) {
+            out.push(text.to_owned());
+        }
+    }
+    out
+}
+
 /// Découpe autour des adresses web (http, https).
 fn links(text: &str) -> Vec<(&str, bool)> {
     let mut out = Vec::new();
@@ -403,5 +414,14 @@ mod tests {
             "un mot gras puis du texte normal assez long"
         );
         assert!(l.iter().flatten().any(|(t, k)| t == "gras" && k.bold));
+    }
+
+    #[test]
+    fn liens_du_message() {
+        assert_eq!(
+            super::urls("voir https://a.org/x, puis (http://b.fr) et https://a.org/x."),
+            vec!["https://a.org/x".to_owned(), "http://b.fr".to_owned()]
+        );
+        assert!(super::urls("rien").is_empty());
     }
 }

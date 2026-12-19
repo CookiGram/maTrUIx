@@ -63,8 +63,9 @@ Au premier lancement, l’assistant demande le nom de ton serveur, puis ouvre la
 | `Entrée` | ouvrir la conversation ; déplier ou replier un fil |
 | `i` | écrire dans la conversation |
 | `r` | répondre dans le fil du message choisi |
+| `u` | ouvrir un lien du message choisi |
 | `R` | répondre en citant le message choisi (hors fil, comme dans Element) |
-| `+` | réagir au message choisi (1 à 8 : 👍 ❤️ 😂 😮 😢 🎉 ✅ 👀 ; une 2e fois retire) |
+| `+` | réagir au message choisi (1 à 8 : 👍 ❤️ 😂 😮 😢 🎉 ✅ 👀, ou un emoji tapé ou collé puis Entrée ; une 2e fois retire) |
 | `e` | modifier mon message choisi |
 | `a` | joindre un fichier (glissé ou chemin tapé ; vide : image du presse-papiers) |
 | `d` | enregistrer la pièce jointe choisie dans Téléchargements et l'ouvrir |

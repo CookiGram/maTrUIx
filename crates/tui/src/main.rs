@@ -434,11 +434,37 @@ fn handle_key(app: &mut App, key: KeyEvent) {
     }
     if app.reacting {
         match key.code {
-            KeyCode::Char(c @ '1'..='8') => {
+            // Chiffre seul : réaction rapide ; sinon un emoji tapé ou collé.
+            KeyCode::Char(c @ '1'..='8') if app.reaction_text.is_empty() => {
                 let index = usize::from(c as u8 - b'1');
                 app.react_with(ui::QUICK_REACTIONS[index]);
             }
+            KeyCode::Enter => {
+                let text = app.reaction_text.trim().to_owned();
+                if text.is_empty() {
+                    app.reacting = false;
+                } else {
+                    app.react_with(&text);
+                }
+            }
+            KeyCode::Backspace => {
+                app.reaction_text.pop();
+            }
+            KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
+                app.reaction_text.push(c);
+            }
             _ => app.reacting = false,
+        }
+        return;
+    }
+    if let Some(links) = app.links.clone() {
+        match key.code {
+            KeyCode::Char(c @ '1'..='9') => {
+                if let Some(url) = links.get(usize::from(c as u8 - b'1')) {
+                    app.open_url(url);
+                }
+            }
+            _ => app.links = None,
         }
         return;
     }
@@ -568,6 +594,7 @@ fn handle_key(app: &mut App, key: KeyEvent) {
                 KeyCode::Home => app.select_edge(false),
                 KeyCode::End | KeyCode::Char('G') => app.select_edge(true),
                 KeyCode::Char('y') => app.yank(),
+                KeyCode::Char('u') if !ctrl => app.open_link(),
                 KeyCode::PageUp => app.scroll_by(-10),
                 KeyCode::PageDown => app.scroll_by(10),
                 KeyCode::Enter | KeyCode::Char(' ') => app.toggle_thread(),
