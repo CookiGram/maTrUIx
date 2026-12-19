@@ -8,6 +8,12 @@ Client [Matrix](https://matrix.org) pour le terminal [Rex](https://terminaltrove
 
 > **Projet en cours de développement.** La V1 vise un seul utilisateur, dans Rex uniquement, sur un serveur Synapse avec authentification MAS (OAuth 2.0). Une vue Web, autre vue du même moteur, est prévue en V2. Tout est décrit dans le [cahier des charges](CAHIER-DES-CHARGES.md).
 
+<p align="center"><img src="assets/demo/fils.gif" alt="Démonstration : un fil déplié sous son message, réponse sur place, réaction, aide des raccourcis"></p>
+
+<p align="center"><img src="assets/demo/themes.gif" width="640" alt="Démonstration : thèmes de couleurs et styles de conversation"></p>
+
+*Maquette fictive (`--demo`), enregistrée avec [VHS](https://github.com/charmbracelet/vhs) : son terminal n’affiche pas les images, d’où des avatars en gros pixels. Dans Rex, ce sont de vraies images.*
+
 ## Ce qui fonctionne
 
 - **Première connexion guidée** : l’assistant interroge le serveur (homeserver, MAS, synchronisation simplifiée), puis la connexion se fait par ton SSO dans le navigateur. Le client ne voit jamais de mot de passe.
@@ -46,7 +52,7 @@ cargo build                 # la première compilation prend quelques minutes
 target/debug/matruix
 ```
 
-Au premier lancement, l’assistant demande le nom de ton serveur, puis ouvre la connexion dans le navigateur.
+Au premier lancement, l’assistant demande le nom de ton serveur, puis ouvre la connexion dans le navigateur. Pour découvrir l’interface sans compte : `target/debug/matruix --demo` (deux salons fictifs).
 
 ## Raccourcis
 
