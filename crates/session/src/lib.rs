@@ -408,7 +408,8 @@ fn decode(event: &TimelineEvent) -> Option<(Message, Option<EventId>)> {
     let any = event.raw().deserialize().ok()?;
     let id = EventId(any.event_id().to_string());
     let sender = UserId(any.sender().to_string());
-    let minute = local_minute(u64::from(any.origin_server_ts().as_secs()));
+    let stamp = u64::from(any.origin_server_ts().as_secs());
+    let minute = local_minute(stamp);
     let (body, root) = match any {
         AnySyncTimelineEvent::MessageLike(AnySyncMessageLikeEvent::RoomMessage(
             SyncMessageLikeEvent::Original(e),
@@ -443,6 +444,7 @@ fn decode(event: &TimelineEvent) -> Option<(Message, Option<EventId>)> {
             body,
             minute,
             pending: false,
+            stamp,
         },
         root,
     ))

@@ -32,7 +32,7 @@ use app::{App, Backend, Focus};
 /// Ce qui réveille la boucle : une touche ou la souris, ou un nouvel état du moteur.
 enum Wake {
     Term(Event),
-    Engine(link::Update),
+    Engine(Box<link::Update>),
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -155,7 +155,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "--engine-server".to_owned(),
         socket.to_string_lossy().into_owned(),
     ];
-    let connected = link::Client::connect(&socket, &start, wake_tx.clone(), Wake::Engine);
+    let connected = link::Client::connect(&socket, &start, wake_tx.clone(), |u| {
+        Wake::Engine(Box::new(u))
+    });
     let (engine, backend, warning) = match connected {
         Ok((client, engine)) => (engine, Backend::Shared(client), None),
         Err(e) => {
@@ -172,6 +174,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let title = open.clone();
     let mut app = App::new(engine, backend, open, avatars::Avatars::load(&picker));
+    app.live = live;
+    if let Some(config) = &settings {
+        app.room_order = config.display.room_order;
+        app.config_path = Some(config_path.clone());
+        app.sync_rooms();
+        if app.pinned.is_none() && !app.rooms.is_empty() {
+            app.select_room(0);
+        }
+    }
     if let Some(warning) = warning {
         app.status = warning;
     }
@@ -341,7 +352,7 @@ fn run(
         let event = match wake.recv() {
             Ok(Wake::Term(event)) => event,
             Ok(Wake::Engine(update)) => {
-                app.receive(update);
+                app.receive(*update);
                 continue;
             }
             Err(_) => return Ok(()),
@@ -356,8 +367,8 @@ fn run(
                     app.status.clear();
                     app.click(mouse.column, mouse.row);
                 }
-                MouseEventKind::ScrollDown => app.scroll_by(3),
-                MouseEventKind::ScrollUp => app.scroll_by(-3),
+                MouseEventKind::ScrollDown => app.wheel(mouse.column, mouse.row, 3),
+                MouseEventKind::ScrollUp => app.wheel(mouse.column, mouse.row, -3),
                 _ => {}
             },
             _ => {}
@@ -385,11 +396,28 @@ fn handle_key(app: &mut App, key: KeyEvent) {
         }
         return;
     }
+    if app.search.is_some() {
+        match key.code {
+            KeyCode::Enter => app.search_open(),
+            KeyCode::Esc => app.search_close(),
+            KeyCode::Up => app.search_move(-1),
+            KeyCode::Down => app.search_move(1),
+            KeyCode::Backspace => app.search_edit(|text| {
+                text.pop();
+            }),
+            KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
+                app.search_edit(|text| text.push(c));
+            }
+            _ => {}
+        }
+        return;
+    }
     match key.code {
         KeyCode::Char('q') => app.quit = true,
+        KeyCode::Char('/') if app.pinned.is_none() => app.start_search(),
         KeyCode::Tab => app.toggle_focus(),
-        KeyCode::F(5) => app.demo_late_reply(),
-        KeyCode::F(6) => app.demo_new_message(),
+        KeyCode::F(5) if !app.live => app.demo_late_reply(),
+        KeyCode::F(6) if !app.live => app.demo_new_message(),
         KeyCode::Char('m') if app.pinned.is_some() => app.back_to_main(),
         // o / O : salon / fil dans un onglet Rex, en y basculant ;
         // Ctrl+O / Ctrl+Maj+O : même chose, sans quitter la fenêtre actuelle.
@@ -404,6 +432,7 @@ fn handle_key(app: &mut App, key: KeyEvent) {
             Focus::Rooms => match key.code {
                 KeyCode::Up => app.move_room(-1),
                 KeyCode::Down => app.move_room(1),
+                KeyCode::Char('s') => app.toggle_room_order(),
                 KeyCode::Enter | KeyCode::Right => app.focus = Focus::Timeline,
                 _ => {}
             },

@@ -27,6 +27,9 @@ pub struct Message {
     /// Envoyé depuis ce client, pas encore revenu du serveur (écho local).
     #[serde(default)]
     pub pending: bool,
+    /// Date d'envoi en secondes depuis 1970 (0 : inconnue, données fictives).
+    #[serde(default)]
+    pub stamp: u64,
 }
 
 impl Message {
@@ -48,6 +51,13 @@ pub struct Room {
     read_main: usize,
     /// Nombre de réponses déjà lues, par fil (préfixe).
     read_threads: HashMap<EventId, usize>,
+    /// Dernière activité (secondes depuis 1970), pour trier les salons.
+    #[serde(default)]
+    activity: u64,
+    /// Rang du dernier message reçu ou envoyé, pour départager deux salons
+    /// actifs dans la même seconde.
+    #[serde(default)]
+    recent: u64,
 }
 
 impl Room {
@@ -60,6 +70,8 @@ impl Room {
             threads: HashMap::new(),
             read_main: 0,
             read_threads: HashMap::new(),
+            activity: 0,
+            recent: 0,
         }
     }
 
@@ -122,6 +134,10 @@ pub struct RoomSummary {
     pub name: String,
     pub unread_main: usize,
     pub unread_threads: usize,
+    /// Dernière activité (secondes depuis 1970 ; 0 : aucune connue).
+    pub activity: u64,
+    /// Rang du dernier message (départage deux activités égales).
+    pub recent: u64,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -161,6 +177,9 @@ pub struct Engine {
     /// Avatar en cache local (chemin d'une vignette), par personne ou salon.
     #[serde(default)]
     avatars: HashMap<String, String>,
+    /// Compteur des messages reçus ou envoyés (voir `Room::recent`).
+    #[serde(default)]
+    activity_seq: u64,
     next_event: u64,
     minute: u32,
     revision: u64,
@@ -176,6 +195,7 @@ impl Engine {
             rooms: Vec::new(),
             drafts: HashMap::new(),
             avatars: HashMap::new(),
+            activity_seq: 0,
             next_event: 1,
             minute: 9 * 60,
             revision: 0,
@@ -262,6 +282,8 @@ impl Engine {
                 name: r.name.clone(),
                 unread_main: r.unread_main(),
                 unread_threads: r.unread_threads(),
+                activity: r.activity,
+                recent: r.recent,
             })
             .collect()
     }
@@ -291,8 +313,13 @@ impl Engine {
             body: body.to_owned(),
             minute: self.minute,
             pending: false,
+            stamp: now_secs(),
         };
+        self.activity_seq += 1;
+        let seq = self.activity_seq;
         let room = self.room_mut(room)?;
+        room.activity = room.activity.max(message.stamp);
+        room.recent = seq;
         match thread_root {
             None => {
                 room.main.push(message);
@@ -372,12 +399,16 @@ impl Engine {
         thread_root: Option<&EventId>,
     ) -> Result<(), EngineError> {
         let me = self.me.clone();
+        self.activity_seq += 1;
+        let seq = self.activity_seq;
         let room = self.room_mut(room)?;
         if room.find_mut(&event.id).is_some() {
             return Ok(());
         }
         let root = thread_root.filter(|r| room.main_index(r).is_some());
         let mine = event.sender == me;
+        room.activity = room.activity.max(event.stamp);
+        room.recent = seq;
         {
             let list = match root {
                 None => &mut room.main,
@@ -468,6 +499,14 @@ impl Engine {
         }
         self.revision += 1;
     }
+}
+
+/// Heure actuelle en secondes depuis 1970.
+fn now_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
 }
 
 #[cfg(test)]
@@ -576,6 +615,7 @@ mod tests {
             body: body.into(),
             minute: 600,
             pending: false,
+            stamp: 0,
         };
         let bob = UserId("@bob:test".into());
         e.receive_event(&room, msg("$a", &bob, "racine"), None)

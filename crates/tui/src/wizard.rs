@@ -181,6 +181,7 @@ impl Wizard {
                 public_page: self.page.trim().to_owned(),
             },
             account: None,
+            display: config::Display::default(),
         })
     }
 

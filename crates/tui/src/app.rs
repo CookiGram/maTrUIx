@@ -64,6 +64,10 @@ pub struct RoomUi {
 #[derive(Debug, Default)]
 pub struct Geometry {
     pub rooms_inner: Rect,
+    /// Premier salon affiché dans la colonne des conversations.
+    pub rooms_scroll: usize,
+    /// La colonne suit le salon choisi (faux après un défilement à la molette).
+    pub rooms_follow: bool,
     pub timeline_inner: Rect,
     pub kinds: Vec<LineKind>,
     pub scroll: usize,
@@ -79,6 +83,15 @@ pub enum Backend {
 pub struct App {
     /// Copie locale de l'état du moteur (remplacée à chaque mise à jour).
     pub engine: Engine,
+    /// Ordre de la colonne des conversations.
+    pub room_order: config::RoomOrder,
+    /// Recherche de conversation en cours (`/`) : texte tapé, et rang de la
+    /// conversation choisie parmi celles qui correspondent.
+    pub search: Option<(String, usize)>,
+    /// Relié à un vrai serveur (sinon : maquette fictive, touches F5 et F6).
+    pub live: bool,
+    /// Fichier de configuration où garder les préférences (absent en maquette).
+    pub config_path: Option<std::path::PathBuf>,
     /// Onglet consacré à un salon ou à un fil : il n'affiche que lui, en plein écran.
     pub pinned: Option<Target>,
     backend: Backend,
@@ -109,9 +122,14 @@ impl App {
             status: String::new(),
             quit: false,
             geometry: Geometry::default(),
+            room_order: config::RoomOrder::default(),
+            live: false,
+            config_path: None,
+            search: None,
             avatars,
             style: TimelineStyle::default(),
         };
+        app.rooms = app.room_summaries().into_iter().map(|r| r.id).collect();
         match open {
             Some(target) => app.open_target(&target),
             None => app.select_room(0),
@@ -124,6 +142,7 @@ impl App {
     fn act(&mut self, action: Action) {
         if let Action::Engine(command) = &action {
             let _ = self.engine.apply(command);
+            self.sync_rooms();
         }
         match &mut self.backend {
             Backend::Shared(client) => {
@@ -158,8 +177,8 @@ impl App {
 
     /// Suit la liste des salons du moteur : avec un vrai serveur, elle arrive
     /// après le démarrage (et peut s'allonger). Le salon affiché reste le même.
-    fn sync_rooms(&mut self) {
-        let ids: Vec<RoomId> = self.engine.rooms().into_iter().map(|r| r.id).collect();
+    pub fn sync_rooms(&mut self) {
+        let ids: Vec<RoomId> = self.room_summaries().into_iter().map(|r| r.id).collect();
         if ids == self.rooms {
             return;
         }
@@ -176,6 +195,115 @@ impl App {
                     self.open_target(&target);
                 }
                 None => self.select_room(0),
+            }
+        }
+    }
+
+    /// Salons dans l'ordre choisi : dernière activité en haut (à égalité,
+    /// ordre du moteur), ou alphabétique.
+    pub fn room_summaries(&self) -> Vec<engine::RoomSummary> {
+        let mut rooms = self.engine.rooms();
+        match self.room_order {
+            config::RoomOrder::Activity => {
+                rooms.sort_by_key(|r| std::cmp::Reverse((r.activity, r.recent)))
+            }
+            config::RoomOrder::Alphabetical => {
+                rooms.sort_by_cached_key(|r| r.name.to_lowercase());
+            }
+        }
+        rooms
+    }
+
+    /// Salons affichés dans la colonne : tous, ou ceux qui correspondent à la
+    /// recherche (sans tenir compte des majuscules ni des accents).
+    pub fn visible_rooms(&self) -> Vec<engine::RoomSummary> {
+        let rooms = self.room_summaries();
+        match &self.search {
+            Some((query, _)) if !query.trim().is_empty() => {
+                let query = fold(query.trim());
+                rooms
+                    .into_iter()
+                    .filter(|r| fold(&r.name).contains(&query))
+                    .collect()
+            }
+            _ => rooms,
+        }
+    }
+
+    /// Rang, dans la colonne, de la conversation mise en évidence.
+    pub fn highlighted_room(&self) -> Option<usize> {
+        match &self.search {
+            Some((_, pick)) => Some(*pick),
+            None => (!self.rooms.is_empty()).then_some(self.current),
+        }
+    }
+
+    pub fn start_search(&mut self) {
+        self.search = Some((String::new(), 0));
+        self.focus = Focus::Rooms;
+        self.geometry.rooms_follow = true;
+    }
+
+    pub fn search_edit(&mut self, f: impl FnOnce(&mut String)) {
+        if let Some((query, pick)) = &mut self.search {
+            f(query);
+            *pick = 0;
+        }
+        self.geometry.rooms_follow = true;
+    }
+
+    pub fn search_move(&mut self, delta: isize) {
+        let count = self.visible_rooms().len();
+        if let Some((_, pick)) = &mut self.search {
+            *pick = pick
+                .saturating_add_signed(delta)
+                .min(count.saturating_sub(1));
+        }
+        self.geometry.rooms_follow = true;
+    }
+
+    /// Entrée : ouvre la conversation choisie et ferme la recherche.
+    pub fn search_open(&mut self) {
+        let chosen = self
+            .highlighted_room()
+            .and_then(|i| self.visible_rooms().into_iter().nth(i));
+        self.search = None;
+        match chosen {
+            Some(room) => {
+                if let Some(index) = self.rooms.iter().position(|r| *r == room.id) {
+                    self.select_room(index);
+                }
+                self.focus = Focus::Timeline;
+            }
+            None => self.status = "Aucune conversation ne correspond.".into(),
+        }
+    }
+
+    pub fn search_close(&mut self) {
+        self.search = None;
+        self.geometry.rooms_follow = true;
+    }
+
+    /// Passe d'un ordre à l'autre ; le salon choisi reste choisi. Gardé dans
+    /// le fichier de configuration s'il existe.
+    pub fn toggle_room_order(&mut self) {
+        self.room_order = match self.room_order {
+            config::RoomOrder::Activity => config::RoomOrder::Alphabetical,
+            config::RoomOrder::Alphabetical => config::RoomOrder::Activity,
+        };
+        self.sync_rooms();
+        self.geometry.rooms_follow = true;
+        self.status = match self.room_order {
+            config::RoomOrder::Activity => "Conversations : dernière active en haut.",
+            config::RoomOrder::Alphabetical => "Conversations : ordre alphabétique.",
+        }
+        .into();
+        if let Some(path) = &self.config_path
+            && let Ok(Some(mut config)) = config::load(path)
+        {
+            config.display.room_order = self.room_order;
+            if config::save(path, &config).is_err() {
+                self.status.push_str(" (préférence non enregistrée)");
             }
         }
     }
@@ -221,6 +349,7 @@ impl App {
             ui.fresh.clear();
         }
         self.current = index;
+        self.geometry.rooms_follow = true;
         self.composer = None;
         let id = self.room_id().clone();
         if !self.ui.contains_key(&id) {
@@ -380,6 +509,20 @@ impl App {
         ui.follow = true;
     }
 
+    /// Molette : fait défiler la colonne des conversations si la souris est
+    /// dessus, sinon la conversation.
+    pub fn wheel(&mut self, column: u16, row: u16, delta: isize) {
+        if self.geometry.rooms_inner.contains((column, row).into()) {
+            self.geometry.rooms_follow = false;
+            self.geometry.rooms_scroll = self
+                .geometry
+                .rooms_scroll
+                .saturating_add_signed(delta.signum());
+        } else {
+            self.scroll_by(delta);
+        }
+    }
+
     pub fn scroll_by(&mut self, delta: isize) {
         let ui = self.room_ui_mut();
         ui.scroll = ui.scroll.saturating_add_signed(delta);
@@ -505,7 +648,13 @@ impl App {
         let rooms = self.geometry.rooms_inner;
         if rooms.contains((column, row).into()) {
             self.focus = Focus::Rooms;
-            self.select_room(usize::from(row - rooms.y) / 3);
+            let rank = self.geometry.rooms_scroll + usize::from(row - rooms.y) / 3;
+            if let Some(room) = self.visible_rooms().into_iter().nth(rank)
+                && let Some(index) = self.rooms.iter().position(|r| *r == room.id)
+            {
+                self.search = None;
+                self.select_room(index);
+            }
             return;
         }
         let timeline = self.geometry.timeline_inner;
@@ -631,4 +780,21 @@ impl App {
             Err(e) => format!("Rex : {e}"),
         };
     }
+}
+/// Minuscules sans accents, pour comparer des noms : « Équipe » → « equipe ».
+fn fold(text: &str) -> String {
+    text.chars()
+        .flat_map(char::to_lowercase)
+        .map(|c| match c {
+            'à' | 'â' | 'ä' | 'á' | 'ã' | 'å' => 'a',
+            'ç' => 'c',
+            'é' | 'è' | 'ê' | 'ë' => 'e',
+            'î' | 'ï' | 'í' | 'ì' => 'i',
+            'ô' | 'ö' | 'ó' | 'ò' | 'õ' => 'o',
+            'ù' | 'û' | 'ü' | 'ú' => 'u',
+            'ÿ' | 'ý' => 'y',
+            'ñ' => 'n',
+            c => c,
+        })
+        .collect()
 }

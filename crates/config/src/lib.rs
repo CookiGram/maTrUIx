@@ -23,6 +23,26 @@ pub struct Config {
     /// est dans le Trousseau, jamais ici.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account: Option<Account>,
+    /// Préférences d'affichage.
+    #[serde(default)]
+    pub display: Display,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Display {
+    /// Ordre des conversations : `"activite"` (dernière active en haut) ou
+    /// `"alphabetique"`.
+    #[serde(default)]
+    pub room_order: RoomOrder,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RoomOrder {
+    #[default]
+    #[serde(rename = "activite")]
+    Activity,
+    #[serde(rename = "alphabetique")]
+    Alphabetical,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -138,6 +158,9 @@ mod tests {
             account: Some(Account {
                 user: "@moi:exemple.org".into(),
             }),
+            display: Display {
+                room_order: RoomOrder::Alphabetical,
+            },
         };
         save(&path, &config).unwrap();
         assert_eq!(load(&path).unwrap(), Some(config));

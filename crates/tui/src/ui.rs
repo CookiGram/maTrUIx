@@ -409,7 +409,10 @@ fn draw_room_band(frame: &mut Frame, app: &App, room: &engine::Room, area: Rect)
 
 fn draw_rooms(frame: &mut Frame, app: &App, area: Rect) -> Rect {
     let block = panel(
-        " Conversations ".into(),
+        match &app.search {
+            Some((query, _)) => format!(" 🔍 {query}▏ "),
+            None => " Conversations ".into(),
+        },
         app.focus == Focus::Rooms,
         theme::SIDEBAR_BG,
     );
@@ -418,12 +421,16 @@ fn draw_rooms(frame: &mut Frame, app: &App, area: Rect) -> Rect {
 
     let inner = panel_inner;
     let width = usize::from(inner.width);
-    for (i, summary) in app.engine.rooms().into_iter().enumerate() {
-        let y = inner.y + (i as u16) * 3;
+    let first = app.geometry.rooms_scroll;
+    let rooms = app.visible_rooms();
+    let chosen = app.highlighted_room();
+    let total = rooms.len();
+    for (i, summary) in rooms.into_iter().enumerate().skip(first) {
+        let y = inner.y + ((i - first) as u16) * 3;
         if y + 1 >= inner.bottom() {
             break;
         }
-        let current = i == app.current;
+        let current = Some(i) == chosen;
         let bg = if current {
             theme::PANEL_SEL
         } else {
@@ -501,6 +508,27 @@ fn draw_rooms(frame: &mut Frame, app: &App, area: Rect) -> Rect {
         );
     }
 
+    // Repères discrets quand des conversations sont hors de la colonne.
+    let visible = (usize::from(inner.height) + 1) / 3;
+    let marks = [
+        (first > 0, area.y, format!(" ↑ {first} "), true),
+        (
+            first + visible < total,
+            area.bottom().saturating_sub(1),
+            format!(" ↓ {} ", total - first - visible),
+            false,
+        ),
+    ];
+    for (show, y, label, _) in marks {
+        if show && area.width > 12 {
+            let w = Line::raw(label.as_str()).width() as u16;
+            frame.render_widget(
+                Paragraph::new(Span::styled(label, Style::new().fg(theme::DIM))),
+                Rect::new(area.right().saturating_sub(w + 2), y, w, 1),
+            );
+        }
+    }
+
     inner
 }
 
@@ -541,6 +569,20 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     let rooms_inner = if pinned {
         Rect::default()
     } else {
+        // Colonne des conversations : défile pour garder le salon choisi visible.
+        let inner = panel(String::new(), false, theme::SIDEBAR_BG).inner(left);
+        let visible = (usize::from(inner.height) + 1) / 3;
+        let count = app.visible_rooms().len();
+        let chosen = app.highlighted_room().unwrap_or(0);
+        let g = &mut app.geometry;
+        if g.rooms_follow && visible > 0 {
+            if chosen < g.rooms_scroll {
+                g.rooms_scroll = chosen;
+            } else if chosen >= g.rooms_scroll + visible {
+                g.rooms_scroll = chosen + 1 - visible;
+            }
+        }
+        g.rooms_scroll = g.rooms_scroll.min(count.saturating_sub(visible.max(1)));
         draw_rooms(frame, app, left)
     };
 
@@ -721,7 +763,6 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
             ("m", "fenêtre principale"),
             ("o", "salon en onglet"),
             ("ctrl+o", "sans basculer"),
-            ("F5", "démo"),
             ("q", "fermer"),
         ]
     } else if pinned {
@@ -743,8 +784,9 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
                 ("Entrée", "ouvrir"),
                 ("o", "onglet Rex"),
                 ("ctrl+o", "sans basculer"),
+                ("/", "chercher"),
+                ("s", "tri"),
                 ("q", "quitter"),
-                ("F5 F6", "démo"),
             ],
             Focus::Timeline => &[
                 ("↑↓", "message"),
@@ -755,8 +797,8 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
                 ("b", "retour"),
                 ("o O", "onglet Rex"),
                 ("ctrl", "sans basculer"),
+                ("/", "chercher"),
                 ("Tab", "salons"),
-                ("F5 F6", "démo"),
             ],
         }
     };
@@ -767,7 +809,20 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
             Style::new().fg(Color::Rgb(120, 210, 140)),
         ));
     }
+    let hints: &[(&str, &str)] = if app.search.is_some() {
+        &[
+            ("frappe", "filtrer"),
+            ("↑↓", "choisir"),
+            ("Entrée", "ouvrir"),
+            ("Échap", "annuler"),
+        ]
+    } else {
+        hints
+    };
     footer_spans.extend(key_hints(hints));
+    if !app.live && app.composer.is_none() && app.search.is_none() {
+        footer_spans.extend(key_hints(&[("F5 F6", "démo")]));
+    }
     frame.render_widget(Paragraph::new(Line::from(footer_spans)), footer);
 
     // Mémorise la géométrie et la position (ancrée sur la ligne du haut).
@@ -783,4 +838,107 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     ui.scroll = scroll;
     ui.scroll_to = None;
     ui.anchor = anchor;
+}
+
+#[cfg(test)]
+mod tests {
+    use ratatui::Terminal;
+    use ratatui::backend::TestBackend;
+
+    use crate::app::{App, Backend};
+    use crate::avatars::Avatars;
+
+    fn screen(terminal: &Terminal<TestBackend>) -> String {
+        let buffer = terminal.backend().buffer();
+        let mut text = String::new();
+        for y in 0..buffer.area.height {
+            for x in 0..buffer.area.width {
+                text.push_str(buffer[(x, y)].symbol());
+            }
+            text.push('\n');
+        }
+        text
+    }
+
+    #[test]
+    fn la_colonne_des_conversations_suit_le_salon_choisi() {
+        let host = link::Host::demo();
+        let engine = host.engine.clone();
+        let mut app = App::new(
+            engine,
+            Backend::Local(Box::new(host)),
+            None,
+            Avatars::default(),
+        );
+        // Assez haut pour un seul salon dans la colonne.
+        let mut terminal = Terminal::new(TestBackend::new(100, 6)).unwrap();
+        terminal.draw(|f| super::draw(f, &mut app)).unwrap();
+        assert_eq!(app.geometry.rooms_scroll, 0);
+        let text = screen(&terminal);
+        assert!(text.contains("↓ 1"), "{text}");
+
+        app.move_room(1);
+        terminal.draw(|f| super::draw(f, &mut app)).unwrap();
+        assert_eq!(app.geometry.rooms_scroll, 1);
+        let text = screen(&terminal);
+        let second = app.engine.room(app.room_id()).unwrap().name.clone();
+        assert!(text.contains(&second[..7]), "{text}");
+        assert!(text.contains("↑ 1"));
+
+        // Un clic sur la ligne visible choisit bien le salon affiché.
+        let rooms = app.geometry.rooms_inner;
+        app.click(rooms.x + 8, rooms.y);
+        assert_eq!(app.current, 1);
+    }
+}
+
+#[cfg(test)]
+mod tests_rooms {
+    use crate::app::{App, Backend};
+    use crate::avatars::Avatars;
+
+    fn app() -> App {
+        let host = link::Host::demo();
+        let engine = host.engine.clone();
+        App::new(
+            engine,
+            Backend::Local(Box::new(host)),
+            None,
+            Avatars::default(),
+        )
+    }
+
+    #[test]
+    fn recherche_puis_ouverture() {
+        let mut app = app();
+        app.start_search();
+        // Sans accent ni majuscule : « exploitation » trouve « Salon B · exploitation ».
+        app.search_edit(|q| q.push_str("EXPLOI"));
+        let found: Vec<_> = app.visible_rooms().into_iter().map(|r| r.name).collect();
+        assert_eq!(found.len(), 1, "{found:?}");
+        app.search_open();
+        assert!(app.search.is_none());
+        assert_eq!(app.engine.room(app.room_id()).unwrap().name, found[0]);
+    }
+
+    #[test]
+    fn ordre_alphabetique_et_activite() {
+        let mut app = app();
+        app.room_order = config::RoomOrder::Alphabetical;
+        app.sync_rooms();
+        let names: Vec<_> = app.room_summaries().into_iter().map(|r| r.name).collect();
+        let mut sorted = names.clone();
+        sorted.sort_by_key(|n| n.to_lowercase());
+        assert_eq!(names, sorted);
+        // Un message dans le dernier salon le fait passer en tête par activité.
+        app.room_order = config::RoomOrder::Activity;
+        app.sync_rooms();
+        let last = app.rooms.last().unwrap().clone();
+        app.select_room(app.rooms.len() - 1);
+        app.start_room_message();
+        app.composer_edit(|t| t.push_str("coucou"));
+        app.composer_send();
+        assert_eq!(app.rooms[0], last);
+        assert_eq!(app.room_id(), &last);
+    }
 }
