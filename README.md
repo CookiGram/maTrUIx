@@ -88,7 +88,7 @@ Au premier lancement, l’assistant demande le nom de ton serveur, puis ouvre la
 
 **Raccourcis vim**, en plus des touches habituelles : `j` `k` (monter, descendre), `h` `l` (liste, conversation), `gg` `G` (début, fin), `Ctrl+u` `Ctrl+d` (demi-page), `Ctrl+b` `Ctrl+f` (page), `za` `zo` `zc` (fil), `x` (supprimer), `y` (copier) ; en écrivant, `Ctrl+w` et `Ctrl+u` effacent le mot et la ligne.
 
-La souris fonctionne aussi : clic pour choisir, molette pour faire défiler.
+La souris fonctionne aussi : clic pour choisir, molette pour faire défiler, **clic droit** pour le menu de ce qui est dessous. Sur un message : déplier le fil, répondre, citer, réagir, copier, ouvrir le lien ou la pièce jointe, fil dans un onglet, modifier ou supprimer selon les droits. Sur un salon : ouvrir, onglet Rex, membres, couper les alertes, ou répondre à une invitation.
 
 ## Données locales
 

@@ -384,10 +384,42 @@ fn run(
                 app.status.clear();
                 handle_key(app, key);
             }
+            // Menu ouvert : il reçoit la souris (survol, clic) ; un clic ailleurs le ferme.
+            Event::Mouse(mouse) if app.menu.is_some() => {
+                let screen = app.geometry.screen;
+                let item = app
+                    .menu
+                    .as_ref()
+                    .and_then(|m| m.item_at(screen, mouse.column, mouse.row));
+                match mouse.kind {
+                    MouseEventKind::Moved => {
+                        if let (Some(menu), Some(item)) = (&mut app.menu, item) {
+                            menu.pick = item;
+                        }
+                    }
+                    MouseEventKind::Down(MouseButton::Left) => match item {
+                        Some(item) => app.menu_run(Some(item)),
+                        None => app.menu = None,
+                    },
+                    MouseEventKind::Down(MouseButton::Right) if item.is_none() => {
+                        app.right_click(mouse.column, mouse.row);
+                    }
+                    MouseEventKind::Down(_)
+                    | MouseEventKind::ScrollUp
+                    | MouseEventKind::ScrollDown => {
+                        app.menu = None;
+                    }
+                    _ => {}
+                }
+            }
             Event::Mouse(mouse) => match mouse.kind {
                 MouseEventKind::Down(MouseButton::Left) => {
                     app.status.clear();
                     app.click(mouse.column, mouse.row);
+                }
+                MouseEventKind::Down(MouseButton::Right) => {
+                    app.status.clear();
+                    app.right_click(mouse.column, mouse.row);
                 }
                 MouseEventKind::ScrollDown => app.wheel(mouse.column, mouse.row, 3),
                 MouseEventKind::ScrollUp => app.wheel(mouse.column, mouse.row, -3),
@@ -511,6 +543,15 @@ fn handle_key(app: &mut App, key: KeyEvent) {
             }
             KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) => text.push(c),
             _ => {}
+        }
+        return;
+    }
+    if app.menu.is_some() {
+        match key.code {
+            KeyCode::Up | KeyCode::Char('k') => app.menu_move(-1),
+            KeyCode::Down | KeyCode::Char('j') => app.menu_move(1),
+            KeyCode::Enter => app.menu_run(None),
+            _ => app.menu = None,
         }
         return;
     }

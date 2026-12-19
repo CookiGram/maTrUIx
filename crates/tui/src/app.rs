@@ -132,6 +132,65 @@ pub struct Geometry {
     pub timeline_inner: Rect,
     pub kinds: Vec<LineKind>,
     pub scroll: usize,
+    /// Taille de l'écran au dernier rendu (placement des menus).
+    pub screen: Rect,
+}
+
+/// Ce que fait une entrée de menu contextuel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MenuAction {
+    ToggleThread,
+    ReplyThread,
+    Quote,
+    React,
+    Copy,
+    OpenLink,
+    Download,
+    Edit,
+    Delete,
+    ThreadTab,
+    OpenRoom,
+    RoomTab,
+    RoomTabBackground,
+    Mute,
+    Members,
+    AcceptInvite,
+    DeclineInvite,
+}
+
+/// Menu contextuel (clic droit) : position, entrées, entrée en surbrillance.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Menu {
+    pub column: u16,
+    pub row: u16,
+    pub items: Vec<(String, MenuAction)>,
+    pub pick: usize,
+}
+
+impl Menu {
+    /// Place du menu à l'écran : sous le pointeur, ramené dans l'écran.
+    pub fn area(&self, screen: Rect) -> Rect {
+        let width = self
+            .items
+            .iter()
+            .map(|(label, _)| unicode_width::UnicodeWidthStr::width(label.as_str()) as u16)
+            .max()
+            .unwrap_or(0)
+            + 4;
+        let width = width.min(screen.width);
+        let height = (self.items.len() as u16 + 2).min(screen.height);
+        let x = self.column.min(screen.right().saturating_sub(width));
+        let y = self.row.min(screen.bottom().saturating_sub(height));
+        Rect::new(x, y, width, height)
+    }
+
+    /// Entrée sous ce point, s'il y en a une.
+    pub fn item_at(&self, screen: Rect, column: u16, row: u16) -> Option<usize> {
+        let area = self.area(screen);
+        let inside =
+            column > area.x && column + 1 < area.right() && row > area.y && row + 1 < area.bottom();
+        inside.then(|| usize::from(row - area.y - 1))
+    }
 }
 
 /// D'où vient l'état : le moteur partagé (cas normal) ou un moteur local, si le
@@ -185,6 +244,8 @@ pub struct App {
     pub members: Option<usize>,
     /// Message direct demandé : la conversation s'ouvre dès qu'elle existe.
     pub pending_direct: Option<engine::UserId>,
+    /// Menu contextuel ouvert (clic droit).
+    pub menu: Option<Menu>,
     /// Liens du message choisi, quand il y en a plusieurs (`u`).
     pub links: Option<Vec<String>>,
     /// Modification ou suppression en cours de confirmation.
@@ -240,6 +301,7 @@ impl App {
             reaction_text: String::new(),
             links: None,
             find: None,
+            menu: None,
             members: None,
             pending_direct: None,
             pending: None,
@@ -1500,6 +1562,175 @@ impl App {
                 self.toggle_thread();
             }
             _ => {}
+        }
+    }
+
+    /// Clic droit : choisit ce qui est sous le pointeur (salon ou message),
+    /// puis ouvre le menu de ce qu'on peut en faire.
+    pub fn right_click(&mut self, column: u16, row: u16) {
+        self.menu = None;
+        let on_room = self.geometry.rooms_inner.contains((column, row).into());
+        let on_message = self.geometry.timeline_inner.contains((column, row).into())
+            && matches!(
+                self.geometry
+                    .kinds
+                    .get(
+                        self.geometry.scroll
+                            + usize::from(row.saturating_sub(self.geometry.timeline_inner.y))
+                    )
+                    .copied(),
+                Some(
+                    LineKind::Header(_)
+                        | LineKind::Body(_)
+                        | LineKind::Reply(..)
+                        | LineKind::ReplyBody(..)
+                        | LineKind::Summary(_)
+                        | LineKind::Preview(_)
+                )
+            );
+        if !on_room && !on_message {
+            return;
+        }
+        // Le clic droit sur l'aperçu d'un fil le choisit sans le déplier.
+        let line =
+            self.geometry.scroll + usize::from(row.saturating_sub(self.geometry.timeline_inner.y));
+        match self.geometry.kinds.get(line).copied() {
+            Some(LineKind::Summary(i) | LineKind::Preview(i)) if on_message => {
+                self.focus = Focus::Timeline;
+                let ui = self.room_ui_mut();
+                ui.selected = i;
+                ui.reply = None;
+            }
+            _ => self.click(column, row),
+        }
+        let items = if on_room {
+            self.room_menu()
+        } else {
+            self.message_menu()
+        };
+        if !items.is_empty() {
+            self.menu = Some(Menu {
+                column,
+                row,
+                items,
+                pick: 0,
+            });
+        }
+    }
+
+    fn room_menu(&self) -> Vec<(String, MenuAction)> {
+        let Some(room) = self.engine.room(self.room_id()) else {
+            return Vec::new();
+        };
+        if room.invite.is_some() {
+            return vec![
+                ("Accepter l'invitation".into(), MenuAction::AcceptInvite),
+                ("Refuser l'invitation".into(), MenuAction::DeclineInvite),
+            ];
+        }
+        vec![
+            ("Ouvrir".into(), MenuAction::OpenRoom),
+            ("Ouvrir dans un onglet Rex".into(), MenuAction::RoomTab),
+            (
+                "Onglet Rex sans basculer".into(),
+                MenuAction::RoomTabBackground,
+            ),
+            ("Membres…".into(), MenuAction::Members),
+            (
+                if room.muted {
+                    "Rétablir les alertes".into()
+                } else {
+                    "Couper les alertes".into()
+                },
+                MenuAction::Mute,
+            ),
+        ]
+    }
+
+    fn message_menu(&self) -> Vec<(String, MenuAction)> {
+        let Some((target, root)) = self.selected_target() else {
+            return Vec::new();
+        };
+        let Some(room) = self.engine.room(self.room_id()) else {
+            return Vec::new();
+        };
+        let Some(message) = room.find(&target) else {
+            return Vec::new();
+        };
+        let mine = message.sender == *self.engine.me();
+        let mut items = Vec::new();
+        let thread_root = root.clone().unwrap_or_else(|| target.clone());
+        if root.is_none() && !room.thread(&target).is_empty() {
+            let open = self.room_ui().expanded.contains(&target);
+            items.push((
+                if open {
+                    "Replier le fil"
+                } else {
+                    "Déplier le fil"
+                }
+                .into(),
+                MenuAction::ToggleThread,
+            ));
+        }
+        if !message.redacted {
+            items.push(("Répondre dans le fil".into(), MenuAction::ReplyThread));
+            if root.is_none() {
+                items.push(("Répondre en citant".into(), MenuAction::Quote));
+            }
+            items.push(("Réagir…".into(), MenuAction::React));
+            if !message.body.is_empty() {
+                items.push(("Copier le texte".into(), MenuAction::Copy));
+            }
+            if !crate::format::urls(&message.body).is_empty() {
+                items.push(("Ouvrir le lien".into(), MenuAction::OpenLink));
+            }
+            if message.attachment.is_some() {
+                items.push(("Ouvrir la pièce jointe".into(), MenuAction::Download));
+            }
+        }
+        if !matches!(&self.pinned, Some(Target::Thread(_, r)) if *r == thread_root) {
+            items.push(("Fil dans un onglet Rex".into(), MenuAction::ThreadTab));
+        }
+        if mine && !message.redacted && !message.pending {
+            items.push(("Modifier".into(), MenuAction::Edit));
+        }
+        if !message.redacted && (mine || room.moderator) {
+            items.push(("Supprimer…".into(), MenuAction::Delete));
+        }
+        items
+    }
+
+    pub fn menu_move(&mut self, delta: isize) {
+        if let Some(menu) = &mut self.menu {
+            let len = menu.items.len() as isize;
+            menu.pick = (menu.pick as isize + delta).rem_euclid(len.max(1)) as usize;
+        }
+    }
+
+    /// Entrée choisie (`index`, sinon celle en surbrillance) : l'exécute.
+    pub fn menu_run(&mut self, index: Option<usize>) {
+        let Some(menu) = self.menu.take() else { return };
+        let Some((_, action)) = menu.items.get(index.unwrap_or(menu.pick)).cloned() else {
+            return;
+        };
+        match action {
+            MenuAction::ToggleThread => self.toggle_thread(),
+            MenuAction::ReplyThread => self.start_reply(),
+            MenuAction::Quote => self.start_quote(),
+            MenuAction::React => self.start_react(),
+            MenuAction::Copy => self.yank(),
+            MenuAction::OpenLink => self.open_link(),
+            MenuAction::Download => self.download_selected(),
+            MenuAction::Edit => self.start_edit(),
+            MenuAction::Delete => self.start_delete(),
+            MenuAction::ThreadTab => self.open_in_rex(true, true),
+            MenuAction::OpenRoom => self.focus = Focus::Timeline,
+            MenuAction::RoomTab => self.open_in_rex(false, true),
+            MenuAction::RoomTabBackground => self.open_in_rex(false, false),
+            MenuAction::Mute => self.toggle_mute(),
+            MenuAction::Members => self.start_members(),
+            MenuAction::AcceptInvite => self.answer_invite(true),
+            MenuAction::DeclineInvite => self.answer_invite(false),
         }
     }
 

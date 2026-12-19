@@ -646,6 +646,7 @@ fn key_hints(pairs: &[(&str, &str)]) -> Vec<Span<'static>> {
 
 /// Dessine la fenêtre, puis la saisie de la clé de récupération par-dessus.
 pub fn draw(frame: &mut Frame, app: &mut App) {
+    app.geometry.screen = frame.area();
     draw_main(frame, app);
     draw_reactions(frame, app);
     draw_dialog(frame, app);
@@ -654,6 +655,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     draw_links(frame, app);
     draw_members(frame, app);
     draw_find(frame, app);
+    draw_menu(frame, app);
     draw_help(frame, app);
 }
 
@@ -960,6 +962,39 @@ fn draw_members(frame: &mut Frame, app: &App) {
         .style(Style::new().bg(theme::card_bg()));
     let inner = block.inner(card);
     frame.render_widget(block, card);
+    frame.render_widget(Paragraph::new(lines), inner);
+}
+
+/// Menu contextuel (clic droit), au-dessus de tout le reste.
+fn draw_menu(frame: &mut Frame, app: &App) {
+    let Some(menu) = &app.menu else { return };
+    let card = menu.area(frame.area());
+    frame.render_widget(ratatui::widgets::Clear, card);
+    let block = Block::bordered()
+        .border_type(BorderType::Rounded)
+        .border_style(Style::new().fg(theme::accent()))
+        .style(Style::new().bg(theme::card_bg()));
+    let inner = block.inner(card);
+    frame.render_widget(block, card);
+    let lines: Vec<Line> = menu
+        .items
+        .iter()
+        .enumerate()
+        .map(|(i, (label, _))| {
+            let style = if i == menu.pick {
+                Style::new()
+                    .fg(Color::Black)
+                    .bg(theme::accent())
+                    .add_modifier(Modifier::BOLD)
+            } else {
+                Style::new().fg(theme::text())
+            };
+            Line::styled(
+                pad_to(&format!(" {label}"), usize::from(inner.width)),
+                style,
+            )
+        })
+        .collect();
     frame.render_widget(Paragraph::new(lines), inner);
 }
 
@@ -2043,6 +2078,55 @@ mod tests_rooms {
         app.pending_direct = Some(other.clone());
         app.command(engine::Command::OpenDirect { user: other });
         assert_eq!(app.engine.rooms().len(), count);
+    }
+
+    #[test]
+    fn menus_contextuels_au_clic_droit() {
+        use crate::app::{LineKind, MenuAction};
+        let mut app = app();
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(120, 40)).unwrap();
+        terminal.draw(|f| super::draw(f, &mut app)).unwrap();
+        // Clic droit sur l'en-tête d'un message visible.
+        let g = &app.geometry;
+        let line = (g.scroll..g.kinds.len())
+            .take(usize::from(g.timeline_inner.height))
+            .find(|&l| matches!(g.kinds[l], LineKind::Header(_)))
+            .unwrap();
+        let row = g.timeline_inner.y + (line - g.scroll) as u16;
+        let column = g.timeline_inner.x + 10;
+        app.right_click(column, row);
+        let menu = app.menu.clone().unwrap();
+        let actions: Vec<MenuAction> = menu.items.iter().map(|(_, a)| *a).collect();
+        assert!(actions.contains(&MenuAction::ReplyThread));
+        assert!(actions.contains(&MenuAction::React));
+        terminal.draw(|f| super::draw(f, &mut app)).unwrap();
+        // Le menu se dessine, et un clic sur « Réagir… » ouvre le choix.
+        let area = menu.area(app.geometry.screen);
+        let react = actions
+            .iter()
+            .position(|a| *a == MenuAction::React)
+            .unwrap();
+        let item = menu.item_at(app.geometry.screen, area.x + 2, area.y + 1 + react as u16);
+        assert_eq!(item, Some(react));
+        app.menu_run(item);
+        assert!(app.reacting && app.menu.is_none());
+        app.reacting = false;
+
+        // Clic droit sur un salon : couper ses alertes.
+        let rooms = app.geometry.rooms_inner;
+        app.right_click(rooms.x + 3, rooms.y);
+        let menu = app.menu.clone().unwrap();
+        let mute = menu
+            .items
+            .iter()
+            .position(|(_, a)| *a == MenuAction::Mute)
+            .unwrap();
+        app.menu_run(Some(mute));
+        assert!(app.engine.room(app.room_id()).unwrap().muted);
+        // Un clic droit dans le vide n'ouvre rien.
+        app.right_click(0, 0);
+        assert!(app.menu.is_none());
     }
 
     #[test]
