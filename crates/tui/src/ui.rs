@@ -1531,6 +1531,60 @@ mod tests_rooms {
     }
 
     #[test]
+    fn historique_plus_ancien_en_tete() {
+        use engine::{EventId, Message};
+        let mut app = app();
+        let room_id = app.room_id().clone();
+        let me = app.engine.me().clone();
+        let old = |n: usize| Message {
+            id: EventId(format!("$ancien{n}")),
+            sender: me.clone(),
+            body: format!("ancien {n}"),
+            minute: 0,
+            pending: false,
+            stamp: 1_000_000 + n as u64,
+            edited: false,
+            redacted: false,
+            mention: false,
+            reactions: Vec::new(),
+            attachment: None,
+        };
+        app.move_selection(1000);
+        let selected = app.selected_id().unwrap();
+        let unread_before = app.engine.room(&room_id).unwrap().unread_main();
+        // Première adoption : le premier message est noté.
+        app.command(engine::Command::MarkRead {
+            target: engine::Target::Room(room_id.clone()),
+            up_to: selected.clone(),
+        });
+        let unread = app.engine.room(&room_id).unwrap().unread_main();
+        let added = app.engine.prepend_history(
+            &room_id,
+            vec![
+                (old(1), None),
+                (old(2), None),
+                (old(3), Some(EventId("$ancien1".into()))),
+            ],
+            true,
+        );
+        assert_eq!(added, 3);
+        app.follow_history();
+        // La sélection suit le même message ; rien de nouveau n'est non lu.
+        assert_eq!(app.selected_id(), Some(selected));
+        let room = app.engine.room(&room_id).unwrap();
+        assert_eq!(room.unread_main(), unread);
+        assert!(unread <= unread_before);
+        assert_eq!(room.main()[0].id.0, "$ancien1");
+        assert_eq!(room.thread(&EventId("$ancien1".into())).len(), 1);
+        assert!(room.history_complete);
+
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(110, 60)).unwrap();
+        app.ui.get_mut(&room_id).unwrap().scroll = 0;
+        terminal.draw(|f| super::draw(f, &mut app)).unwrap();
+    }
+
+    #[test]
     fn recherche_puis_ouverture() {
         let mut app = app();
         app.start_search();

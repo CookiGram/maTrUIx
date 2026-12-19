@@ -338,6 +338,10 @@ async fn run(
                     reason,
                 } => delete_message(&sender, &room, &target, &author, &reason, &recovering).await,
                 Command::VerifyStart => start_verification(&sender, &recovering).await,
+                Command::LoadOlder { room } => {
+                    let (client, apply) = (sender.clone(), Arc::clone(&recovering));
+                    tokio::spawn(async move { load_older(&client, &room, &apply).await });
+                }
                 Command::VerifyAnswer { matches } => {
                     if let Some(sas) = current_sas() {
                         let _ = if matches {
@@ -780,6 +784,114 @@ async fn load_all(client: &Client, apply: &Apply, first: bool) {
 /// premier passage, l'historique est complété jusqu'à [`HISTORY`] messages (le
 /// cache lit d'abord le disque, puis le serveur s'il manque des messages) et
 /// tout est marqué lu. Ensuite, seuls les nouveaux messages s'ajoutent.
+/// Messages plus anciens : une page du cache d'événements du SDK (sur
+/// disque, sinon le serveur), insérée au début de la conversation.
+async fn load_older(client: &Client, room_id: &RoomId, apply: &Apply) {
+    let Some(room) = joined(client, room_id) else {
+        return;
+    };
+    let Some(event_cache) = client.event_cache() else {
+        return;
+    };
+    let Ok((cache, _handles)) = event_cache.room(room.room_id()).await else {
+        return;
+    };
+    let me = me_in(&room).await;
+    let mut older = Vec::new();
+    let mut others = Vec::new();
+    let mut complete = false;
+    // Quelques pages au plus, jusqu'à au moins un message.
+    for _ in 0..4 {
+        let outcome = match cache.pagination().run_backwards_once(40).await {
+            Ok(outcome) => outcome,
+            Err(e) => {
+                let text = format!("Historique indisponible : {e}");
+                apply(Box::new(move |engine| engine.set_notice(&text)));
+                return;
+            }
+        };
+        complete = outcome.reached_start;
+        // Les événements arrivent du plus récent au plus ancien.
+        let mut page = Vec::new();
+        let mut page_others = Vec::new();
+        for event in outcome.events.iter().rev() {
+            match decode(event, &me) {
+                Some(Decoded::Message(message, root)) => page.push((message, root)),
+                Some(other) => page_others.push(other),
+                None => {}
+            }
+        }
+        page.append(&mut older);
+        older = page;
+        others.extend(page_others);
+        if complete || !older.is_empty() {
+            break;
+        }
+    }
+    let mut names = Vec::new();
+    for sender in older
+        .iter()
+        .map(|(m, _)| m.sender.clone())
+        .collect::<std::collections::HashSet<_>>()
+    {
+        if let Ok(Some(member)) = room.get_member_no_sync(&sender_id(&sender)).await {
+            if let Some(mxc) = member.avatar_url() {
+                fetch_avatar(
+                    client.clone(),
+                    sender.0.clone(),
+                    mxc.to_owned(),
+                    Arc::clone(apply),
+                );
+            }
+            if let Some(name) = member.display_name() {
+                names.push((sender, name.to_owned()));
+            }
+        }
+    }
+    for (message, _) in &older {
+        if let Some(a) = &message.attachment
+            && a.kind == AttachmentKind::Image
+        {
+            fetch_preview(
+                client.clone(),
+                room_id.clone(),
+                message.id.clone(),
+                a.source.clone(),
+                Arc::clone(apply),
+            );
+        }
+    }
+    let room_id = room_id.clone();
+    apply(Box::new(move |e| {
+        for (sender, name) in names {
+            if e.display_name(&sender) != name {
+                e.add_member(sender, &name);
+            }
+        }
+        e.prepend_history(&room_id, older, complete);
+        for decoded in others {
+            apply_decoded(e, &room_id, decoded);
+        }
+    }));
+}
+
+/// Modification, réaction ou suppression, appliquée au moteur.
+fn apply_decoded(e: &mut Engine, room: &RoomId, decoded: Decoded) {
+    match decoded {
+        Decoded::Message(..) => {}
+        Decoded::Edit { target, body } => {
+            e.edit(room, &target, &body);
+        }
+        Decoded::Reaction {
+            target,
+            key,
+            sender,
+            id,
+        } => e.react(room, &target, &key, sender, id),
+        Decoded::Redaction { target } => e.redact(room, &target),
+    }
+}
+
 async fn load_cached(room: &Room, apply: &Apply, first: bool) {
     if room.is_space() {
         if first {

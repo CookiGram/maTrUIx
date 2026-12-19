@@ -37,10 +37,17 @@ pub fn build(app: &App, room: &Room, ui: &RoomUi, width: usize) -> Timeline {
         .find(|&i| !room.is_main_read(i) || ui.fresh.contains(&main[i].id))
         .filter(|_| only.is_none());
 
-    t.push(
-        LineKind::Separator(0),
-        separator("Aujourd'hui", band, theme::dim()),
-    );
+    // Haut de la conversation : début, ou plus ancien à charger en remontant.
+    if only.is_none() && !main.is_empty() {
+        let top = if room.history_complete {
+            "Début de la conversation"
+        } else {
+            "↑ remonte pour charger les messages plus anciens"
+        };
+        t.push(LineKind::Top, separator(top, band, theme::border()));
+    }
+    let today = crate::dates::day_of(crate::dates::now());
+    let mut last_day = None;
 
     for (i, message) in main.iter().enumerate() {
         if only.is_some_and(|o| o != i) {
@@ -49,6 +56,24 @@ pub fn build(app: &App, room: &Room, ui: &RoomUi, width: usize) -> Timeline {
         let selected = i == ui.selected;
         let focused = selected && app.focus == Focus::Timeline;
         let is_new = !room.is_main_read(i) || ui.fresh.contains(&message.id);
+        // Jour du message, quand il change.
+        let day = crate::dates::day_of(message.stamp);
+        if only.is_none() && last_day != Some(day) {
+            if last_day.is_some() {
+                t.push(LineKind::Blank(i), Line::raw(""));
+            }
+            t.push(
+                LineKind::Day(i),
+                separator(&crate::dates::label(day, today), band, theme::dim()),
+            );
+            last_day = Some(day);
+        } else if only.is_some() && last_day.is_none() {
+            t.push(
+                LineKind::Day(i),
+                separator(&crate::dates::label(day, today), band, theme::dim()),
+            );
+            last_day = Some(day);
+        }
         if Some(i) == first_unread {
             // Une ligne d'air avant le séparateur, après la carte ou le fil précédent.
             if i > 0 {

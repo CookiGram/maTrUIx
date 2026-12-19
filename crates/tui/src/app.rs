@@ -74,6 +74,28 @@ pub enum LineKind {
     /// Lignes vides ajoutées en haut pour ancrer une conversation courte en bas.
     Padding,
     Blank(usize),
+    /// Séparateur de jour avant le message.
+    Day(usize),
+    /// Haut de la conversation (début, ou messages plus anciens à charger).
+    Top,
+}
+
+impl LineKind {
+    /// La même ligne après l'ajout de `n` messages plus anciens en tête.
+    fn shifted(self, n: usize) -> Self {
+        match self {
+            Self::Header(i) => Self::Header(i + n),
+            Self::Body(i) => Self::Body(i + n),
+            Self::Summary(i) => Self::Summary(i + n),
+            Self::Preview(i) => Self::Preview(i + n),
+            Self::Reply(i, r) => Self::Reply(i + n, r),
+            Self::ReplyBody(i, r) => Self::ReplyBody(i + n, r),
+            Self::Separator(i) => Self::Separator(i + n),
+            Self::Blank(i) => Self::Blank(i + n),
+            Self::Day(i) => Self::Day(i + n),
+            other => other,
+        }
+    }
 }
 
 /// État de la vue pour un salon : chaque vue garde sa propre position de lecture.
@@ -161,6 +183,11 @@ pub struct App {
     pub current: usize,
     pub focus: Focus,
     pub ui: HashMap<RoomId, RoomUi>,
+    /// Premier message connu de chaque salon : s'il change, des messages plus
+    /// anciens sont arrivés en tête et les positions de la vue se décalent.
+    firsts: HashMap<RoomId, EventId>,
+    /// Historique déjà demandé, par salon (premier message connu alors).
+    older_requested: HashMap<RoomId, EventId>,
     pub composer: Option<Target>,
     pub status: String,
     pub quit: bool,
@@ -180,6 +207,8 @@ impl App {
             current: 0,
             focus: Focus::Rooms,
             ui: HashMap::new(),
+            firsts: HashMap::new(),
+            older_requested: HashMap::new(),
             composer: None,
             status: String::new(),
             quit: false,
@@ -214,6 +243,7 @@ impl App {
         if let Action::Engine(command) = &action {
             let _ = self.engine.apply(command);
             self.sync_rooms();
+            self.follow_history();
         }
         match &mut self.backend {
             Backend::Shared(client) => {
@@ -225,6 +255,7 @@ impl App {
                 host.handle(&action);
                 self.engine = host.engine.clone();
                 self.sync_rooms();
+                self.follow_history();
             }
         }
     }
@@ -243,7 +274,67 @@ impl App {
         // réécrit que les cellules modifiées).
         self.engine = update.engine;
         self.sync_rooms();
+        self.follow_history();
         true
+    }
+
+    /// Des messages plus anciens arrivés en tête décalent les rangs : la
+    /// sélection, l'ancre de défilement et le point de retour suivent.
+    pub fn follow_history(&mut self) {
+        let firsts: Vec<(RoomId, EventId)> = self
+            .engine
+            .rooms()
+            .iter()
+            .filter_map(|r| {
+                Some((
+                    r.id.clone(),
+                    self.engine.room(&r.id)?.main().first()?.id.clone(),
+                ))
+            })
+            .collect();
+        for (room_id, first) in firsts {
+            let previous = self.firsts.insert(room_id.clone(), first.clone());
+            let Some(previous) = previous.filter(|p| *p != first) else {
+                continue;
+            };
+            let Some(n) = self
+                .engine
+                .room(&room_id)
+                .and_then(|r| r.main_index(&previous))
+                .filter(|&n| n > 0)
+            else {
+                continue;
+            };
+            if let Some(ui) = self.ui.get_mut(&room_id) {
+                ui.selected += n;
+                ui.scroll_to = ui.scroll_to.map(|i| i + n);
+                ui.anchor = ui.anchor.map(|(kind, delta)| (kind.shifted(n), delta));
+                ui.back = ui
+                    .back
+                    .take()
+                    .map(|(i, anchor)| (i + n, anchor.map(|(k, d)| (k.shifted(n), d))));
+            }
+        }
+    }
+
+    /// En haut de la conversation : demande les messages plus anciens (une
+    /// fois par premier message connu).
+    pub fn request_older(&mut self) {
+        if self.geometry.scroll > 0 {
+            return;
+        }
+        let room_id = self.room_id().clone();
+        let Some(room) = self.engine.room(&room_id) else {
+            return;
+        };
+        let Some(first) = room.main().first().map(|m| m.id.clone()) else {
+            return;
+        };
+        if room.history_complete || self.older_requested.get(&room_id) == Some(&first) {
+            return;
+        }
+        self.older_requested.insert(room_id.clone(), first);
+        self.act(Action::Engine(Command::LoadOlder { room: room_id }));
     }
 
     /// Suit la liste des salons du moteur : avec un vrai serveur, elle arrive
@@ -492,7 +583,7 @@ impl App {
             .map_or(0, |r| r.main().len())
     }
 
-    fn selected_id(&self) -> Option<EventId> {
+    pub fn selected_id(&self) -> Option<EventId> {
         let room = self.engine.room(self.room_id())?;
         room.main()
             .get(self.room_ui().selected)

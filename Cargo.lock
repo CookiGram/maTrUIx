@@ -4870,6 +4870,7 @@ dependencies = [
  "config",
  "engine",
  "image",
+ "libc",
  "link",
  "ratatui",
  "ratatui-image",

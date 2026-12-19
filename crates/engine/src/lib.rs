@@ -143,6 +143,9 @@ pub struct Room {
     /// actifs dans la même seconde.
     #[serde(default)]
     recent: u64,
+    /// Tout l'historique est chargé (début de la conversation atteint).
+    #[serde(default)]
+    pub history_complete: bool,
 }
 
 impl Room {
@@ -156,6 +159,7 @@ impl Room {
             threads: HashMap::new(),
             read_main: 0,
             read_threads: HashMap::new(),
+            history_complete: false,
             activity: 0,
             recent: 0,
         }
@@ -327,6 +331,10 @@ pub enum Command {
         target: EventId,
         body: String,
     },
+    /// Charger des messages plus anciens (en remontant dans la conversation).
+    LoadOlder {
+        room: RoomId,
+    },
     /// Vérifier cet appareil par emoji avec une autre de mes sessions.
     VerifyStart,
     /// Réponse à la comparaison : les emoji correspondent (ou non).
@@ -472,6 +480,17 @@ impl Engine {
             }
             Command::SendFile { target, path } => self.send_file(target, path).map(|_| ()),
             Command::Download { .. } => Ok(()),
+            // La maquette n'a pas d'historique plus ancien.
+            Command::LoadOlder { room } => {
+                if room.0.ends_with(":fictif")
+                    && let Ok(room) = self.room_mut(room)
+                    && !room.history_complete
+                {
+                    room.history_complete = true;
+                    self.revision += 1;
+                }
+                Ok(())
+            }
             Command::VerifyStart => {
                 self.set_verify(Some(Verify::Waiting));
                 Ok(())
@@ -737,6 +756,59 @@ impl Engine {
             attachment.preview = Some(path.to_owned());
             self.revision += 1;
         }
+    }
+
+    /// Messages plus anciens que ceux connus (historique remonté), dans
+    /// l'ordre chronologique : insérés au début, déjà lus. Une réponse dont la
+    /// racine est connue (ou dans ce lot) va au début de son fil. Renvoie le
+    /// nombre de messages ajoutés.
+    pub fn prepend_history(
+        &mut self,
+        room: &RoomId,
+        older: Vec<(Message, Option<EventId>)>,
+        complete: bool,
+    ) -> usize {
+        let Ok(room) = self.room_mut(room) else {
+            return 0;
+        };
+        let mut main = Vec::new();
+        let mut replies: Vec<(EventId, Message)> = Vec::new();
+        for (message, root) in older {
+            if room.find(&message.id).is_some() || main.iter().any(|m: &Message| m.id == message.id)
+            {
+                continue;
+            }
+            match root {
+                Some(root)
+                    if room.main_index(&root).is_some()
+                        || main.iter().any(|m: &Message| m.id == root) =>
+                {
+                    replies.push((root, message));
+                }
+                _ => main.push(message),
+            }
+        }
+        let added = main.len() + replies.len();
+        room.read_main += main.len();
+        main.append(&mut room.main);
+        room.main = main;
+        let mut by_thread: HashMap<EventId, Vec<Message>> = HashMap::new();
+        for (root, message) in replies {
+            by_thread.entry(root).or_default().push(message);
+        }
+        for (root, mut batch) in by_thread {
+            let existing = room.threads.remove(&root).unwrap_or_default();
+            let read = room.read_threads.get(&root).copied().unwrap_or(0);
+            room.read_threads.insert(root.clone(), read + batch.len());
+            batch.extend(existing);
+            room.threads.insert(root, batch);
+        }
+        let changed = added > 0 || room.history_complete != complete;
+        room.history_complete = complete;
+        if changed {
+            self.revision += 1;
+        }
+        added
     }
 
     /// Droit de supprimer les messages des autres dans ce salon.

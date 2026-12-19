@@ -14,5 +14,6 @@ session.workspace = true
 rex-adapter.workspace = true
 ratatui.workspace = true
 ratatui-image.workspace = true
+libc.workspace = true
 unicode-width = "0.2"
 image.workspace = true

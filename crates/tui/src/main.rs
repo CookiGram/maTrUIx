@@ -7,6 +7,7 @@ mod app;
 mod avatars;
 mod cards;
 mod clipboard;
+mod dates;
 mod format;
 mod notify;
 mod splash;
@@ -355,6 +356,7 @@ fn run(
         if app.mark_visible() {
             continue;
         }
+        app.request_older();
         if app.quit {
             return Ok(());
         }
