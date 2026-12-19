@@ -9,6 +9,7 @@ mod cards;
 mod ui;
 
 use std::io::stdout;
+use std::sync::mpsc;
 
 use engine::Target;
 use ratatui::DefaultTerminal;
@@ -19,22 +20,67 @@ use ratatui::crossterm::event::{
 use ratatui::crossterm::execute;
 use ratatui_image::picker::Picker;
 
-use app::{App, Focus};
+use app::{App, Backend, Focus};
+
+/// Ce qui réveille la boucle : une touche ou la souris, ou un nouvel état du moteur.
+enum Wake {
+    Term(Event),
+    Engine(link::Update),
+}
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let open = parse_args(std::env::args().skip(1))?;
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().map(String::as_str) == Some("--engine-server") {
+        // Processus du moteur partagé, lancé par la première fenêtre.
+        link::serve(&link::socket_path())?;
+        return Ok(());
+    }
+    let open = parse_args(args.into_iter())?;
+
+    // Moteur partagé : s'y connecter, en le démarrant au besoin.
+    let (wake_tx, wake_rx) = mpsc::channel::<Wake>();
+    let start = vec![
+        std::env::current_exe()?.to_string_lossy().into_owned(),
+        "--engine-server".to_owned(),
+    ];
+    let connected =
+        link::Client::connect(&link::socket_path(), &start, wake_tx.clone(), Wake::Engine);
+    let (engine, backend, warning) = match connected {
+        Ok((client, engine)) => (engine, Backend::Shared(client), None),
+        Err(e) => {
+            let host = link::Host::demo();
+            let warning =
+                format!("Moteur partagé indisponible ({e}) : état propre à cette fenêtre.");
+            (
+                host.engine.clone(),
+                Backend::Local(Box::new(host)),
+                Some(warning),
+            )
+        }
+    };
 
     let mut terminal = ratatui::init();
     // Détecte le protocole d'image du terminal (kitty dans Rex), sinon demi-blocs.
     let picker = Picker::from_query_stdio().unwrap_or_else(|_| Picker::halfblocks());
     let title = open.clone();
-    let mut app = App::new(open, avatars::Avatars::load(&picker));
+    let mut app = App::new(engine, backend, open, avatars::Avatars::load(&picker));
+    if let Some(warning) = warning {
+        app.status = warning;
+    }
+    // Touches et souris lues dans un fil à part, après la détection d'image.
+    std::thread::spawn(move || {
+        while let Ok(event) = event::read() {
+            if wake_tx.send(Wake::Term(event)).is_err() {
+                break;
+            }
+        }
+    });
     execute!(stdout(), EnableMouseCapture)?;
     // Titre de l'onglet (sauvegardé puis restauré) et couleur de fond par défaut
     // du terminal, pour que la marge de la fenêtre Rex prenne la couleur de l'appli.
     let title = ui::window_title(&app, title.as_ref());
     set_window_look(&title);
-    let result = run(&mut terminal, &mut app);
+    let result = run(&mut terminal, &mut app, &wake_rx);
     restore_window_look();
     let _ = execute!(stdout(), DisableMouseCapture);
     ratatui::restore();
@@ -85,7 +131,11 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Option<Target>, 
 }
 
 /// Boucle sans minuterie : on ne redessine qu'après un événement.
-fn run(terminal: &mut DefaultTerminal, app: &mut App) -> std::io::Result<()> {
+fn run(
+    terminal: &mut DefaultTerminal,
+    app: &mut App,
+    wake: &mpsc::Receiver<Wake>,
+) -> std::io::Result<()> {
     loop {
         terminal.draw(|frame| ui::draw(frame, app))?;
         // Ce qui vient d'être affiché devient lu ; redessiner pour mettre à jour les compteurs.
@@ -95,7 +145,15 @@ fn run(terminal: &mut DefaultTerminal, app: &mut App) -> std::io::Result<()> {
         if app.quit {
             return Ok(());
         }
-        match event::read()? {
+        let event = match wake.recv() {
+            Ok(Wake::Term(event)) => event,
+            Ok(Wake::Engine(update)) => {
+                app.receive(update);
+                continue;
+            }
+            Err(_) => return Ok(()),
+        };
+        match event {
             Event::Key(key) if key.kind == KeyEventKind::Press => {
                 app.status.clear();
                 handle_key(app, key);

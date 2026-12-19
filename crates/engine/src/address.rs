@@ -7,15 +7,21 @@
 use std::fmt;
 
 /// Identifiant d'un salon (`!…` dans Matrix).
-#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(
+    Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
 pub struct RoomId(pub String);
 
 /// Identifiant d'un événement (`$…` dans Matrix).
-#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(
+    Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
 pub struct EventId(pub String);
 
 /// Ce qu'on ouvre : un salon, ou un fil d'un salon désigné par son message parent.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+/// Sérialisée comme son adresse (`room/…[/thread/…]`), utilisable comme clé JSON.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(into = "String", try_from = "String")]
 pub enum Target {
     Room(RoomId),
     Thread(RoomId, EventId),
@@ -84,6 +90,19 @@ fn decode(part: &str) -> Result<String, AddressError> {
     }
     out.push_str(rest);
     Ok(out)
+}
+
+impl From<Target> for String {
+    fn from(target: Target) -> String {
+        target.to_address()
+    }
+}
+
+impl TryFrom<String> for Target {
+    type Error = AddressError;
+    fn try_from(address: String) -> Result<Self, AddressError> {
+        Target::parse(&address)
+    }
 }
 
 #[cfg(test)]

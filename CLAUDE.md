@@ -37,11 +37,12 @@ R="$REX_BIN_DIR/rex"
 
 ## Architecture du code
 
-- `crates/engine` : état (salons, fils, lu/non-lu par salon et par fil, brouillons par cible) et adresses `room/<id>[/thread/<id>]`. Aucune notion de terminal ni de Rex. `demo.rs` fournit les données fictives du jalon 1. Toute vue passe par ses commandes (`send`, `mark_read`, `set_draft`) ; `revision()` augmente à chaque changement.
+- `crates/engine` : état (salons, fils, lu/non-lu par salon et par fil, brouillons par cible) et adresses `room/<id>[/thread/<id>]`. Aucune notion de terminal ni de Rex. `demo.rs` fournit les données fictives du jalon 1. Toute vue passe par `Command` (`SetDraft`, `Send`, `MarkRead`) appliquée par `Engine::apply` ; `revision()` augmente à chaque changement. L'état est sérialisable (serde).
+- `crates/link` : moteur partagé. Un seul processus (`tui --engine-server`, lancé par la première fenêtre, dans son propre groupe de processus) détient le moteur ; chaque fenêtre en est client par une socket Unix (dossier 0700, socket 0600, `$MX_ENGINE_SOCKET` pour la déplacer). Lignes JSON : `Request { seq, action }` vers le moteur, `Update { ack, engine }` (état complet) vers les fenêtres. Une fenêtre applique ses commandes tout de suite et n'adopte un état que si `ack` couvre toutes ses requêtes. Le moteur s'arrête 3 s après la dernière fenêtre ; s'il ne démarre pas, la fenêtre garde un moteur local.
 - `crates/rex-adapter` : seul endroit qui connaît Rex (nom de fenêtre `mx:<adresse>`, ouverture qui sélectionne la fenêtre existante). Appelle `$REX_BIN_DIR/rex`, jamais `rex` du `PATH`.
 - `crates/tui` : interface ratatui. Le style de la conversation est au choix (`TimelineStyle`) : chaque style est un module qui met la conversation en lignes (`cards.rs` = style « cartes », seul pour l'instant) ; `ui.rs` dessine le cadre commun et place les avatars. `avatars.rs` : images fictives intégrées (`assets/avatars`), protocole détecté par ratatui-image (kitty dans Rex ; la fonction `chafa` est désactivée). `app.rs` = état propre à la vue (sélection, fils dépliés, défilement ancré sur la ligne du haut pour que rien ne bouge quand le contenu change ailleurs) ; `ui.rs` = calcul du défilement ; `main.rs` = boucle sans minuterie (on ne redessine qu'après un événement, pour ne pas déclencher l'avertissement « contenu non vu » de Rex).
 - Lu/non-lu : est lu ce qui a été affiché (`App::mark_visible` après chaque rendu) ; un fil replié reste non lu. Les messages lus pendant la visite gardent la marque « nouveau » jusqu'au changement de salon.
-- **Limite connue du jalon 1** : chaque onglet Rex est un processus avec son propre moteur fictif ; l'état n'est pas encore partagé (étape suivante : moteur unique joint par socket Unix).
+- Boucle de `main.rs` : touches et souris (fil dédié) et états du moteur arrivent sur un même canal ; toujours aucune minuterie.
 
 ## Produit visé (résumé)
 

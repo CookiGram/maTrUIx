@@ -9,13 +9,15 @@ pub mod demo;
 
 use std::collections::HashMap;
 
+use serde::{Deserialize, Serialize};
+
 pub use address::{AddressError, EventId, RoomId, Target};
 
 /// Identifiant d'un utilisateur (`@…` dans Matrix).
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct UserId(pub String);
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Message {
     pub id: EventId,
     pub sender: UserId,
@@ -31,7 +33,7 @@ impl Message {
 }
 
 /// Un salon : la conversation principale et ses fils, chacun avec sa position de lecture.
-#[derive(Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Room {
     pub id: RoomId,
     pub name: String,
@@ -131,6 +133,16 @@ impl std::fmt::Display for EngineError {
 
 impl std::error::Error for EngineError {}
 
+/// Commande d'une vue vers le moteur. Toute vue passe par elles, y compris à
+/// travers la socket du moteur partagé.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Command {
+    SetDraft { target: Target, text: String },
+    Send { target: Target, body: String },
+    MarkRead { target: Target, up_to: EventId },
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Engine {
     me: UserId,
     display_names: HashMap<UserId, String>,
@@ -153,6 +165,18 @@ impl Engine {
             next_event: 1,
             minute: 9 * 60,
             revision: 0,
+        }
+    }
+
+    /// Applique une commande d'une vue.
+    pub fn apply(&mut self, command: &Command) -> Result<(), EngineError> {
+        match command {
+            Command::SetDraft { target, text } => {
+                self.set_draft(target, text.clone());
+                Ok(())
+            }
+            Command::Send { target, body } => self.send(target, body).map(|_| ()),
+            Command::MarkRead { target, up_to } => self.mark_read(target, up_to),
         }
     }
 

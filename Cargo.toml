@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/engine", "crates/tui", "crates/rex-adapter"]
+members = ["crates/engine", "crates/link", "crates/tui", "crates/rex-adapter"]
 
 [workspace.package]
 version = "0.1.0"
@@ -11,6 +11,8 @@ publish = false
 [workspace.dependencies]
 engine = { path = "crates/engine" }
 rex-adapter = { path = "crates/rex-adapter" }
+link = { path = "crates/link" }
+serde = { version = "1.0.230", features = ["derive"] }
 ratatui = "0.30.2"
 serde_json = "1.0.157"
 ratatui-image = { version = "12.0.0", default-features = false, features = ["crossterm"] }

@@ -4,7 +4,8 @@
 
 use std::collections::{HashMap, HashSet};
 
-use engine::{Engine, EventId, RoomId, Target, demo};
+use engine::{Command, Engine, EventId, RoomId, Target};
+use link::{Action, Client, Host, Update};
 use ratatui::layout::Rect;
 
 use crate::avatars::Avatars;
@@ -68,10 +69,17 @@ pub struct Geometry {
     pub scroll: usize,
 }
 
+/// D'où vient l'état : le moteur partagé (cas normal) ou un moteur local, si le
+/// moteur partagé n'a pas pu démarrer.
+pub enum Backend {
+    Shared(Client),
+    Local(Box<Host>),
+}
+
 pub struct App {
+    /// Copie locale de l'état du moteur (remplacée à chaque mise à jour).
     pub engine: Engine,
-    question: EventId,
-    demo_count: u32,
+    backend: Backend,
     pub rooms: Vec<RoomId>,
     pub current: usize,
     pub focus: Focus,
@@ -85,13 +93,11 @@ pub struct App {
 }
 
 impl App {
-    pub fn new(open: Option<Target>, avatars: Avatars) -> Self {
-        let (engine, question) = demo::engine();
+    pub fn new(engine: Engine, backend: Backend, open: Option<Target>, avatars: Avatars) -> Self {
         let rooms = engine.rooms().into_iter().map(|r| r.id).collect();
         let mut app = App {
             engine,
-            question,
-            demo_count: 0,
+            backend,
             rooms,
             current: 0,
             focus: Focus::Rooms,
@@ -108,6 +114,41 @@ impl App {
             None => app.select_room(0),
         }
         app
+    }
+
+    /// Exécute une action : les commandes du moteur s'appliquent tout de suite
+    /// à la copie locale, puis partent vers le moteur partagé.
+    fn act(&mut self, action: Action) {
+        if let Action::Engine(command) = &action {
+            let _ = self.engine.apply(command);
+        }
+        match &mut self.backend {
+            Backend::Shared(client) => {
+                if let Err(e) = client.send(action) {
+                    self.status = format!("Moteur partagé injoignable : {e}");
+                }
+            }
+            Backend::Local(host) => {
+                host.handle(&action);
+                self.engine = host.engine.clone();
+            }
+        }
+    }
+
+    /// État reçu du moteur partagé. Il n'est adopté qu'une fois toutes nos
+    /// requêtes prises en compte, pour ne pas revenir sur une frappe récente.
+    /// Renvoie vrai s'il faut redessiner.
+    pub fn receive(&mut self, update: Update) -> bool {
+        let Backend::Shared(client) = &self.backend else {
+            return false;
+        };
+        if update.ack < client.last_seq() {
+            return false;
+        }
+        // Rien n'est réécrit à l'écran si l'image ne change pas (ratatui ne
+        // réécrit que les cellules modifiées).
+        self.engine = update.engine;
+        true
     }
 
     pub fn room_id(&self) -> &RoomId {
@@ -266,23 +307,26 @@ impl App {
         };
         let mut text = self.engine.draft(&target).to_owned();
         edit(&mut text);
-        self.engine.set_draft(&target, text);
+        self.act(Action::Engine(Command::SetDraft { target, text }));
     }
 
     pub fn composer_send(&mut self) {
         let Some(target) = self.composer.clone() else {
             return;
         };
-        let text = self.engine.draft(&target).to_owned();
-        match self.engine.send(&target, &text) {
-            Ok(_) => {
-                self.status = "Envoyé.".into();
-                if let Target::Room(_) = target {
-                    self.composer = None;
-                    self.select_edge(true);
-                }
-            }
-            Err(e) => self.status = e.to_string(),
+        let body = self.engine.draft(&target).to_owned();
+        if body.trim().is_empty() {
+            self.status = "Message vide.".into();
+            return;
+        }
+        self.act(Action::Engine(Command::Send {
+            target: target.clone(),
+            body,
+        }));
+        self.status = "Envoyé.".into();
+        if let Target::Room(_) = target {
+            self.composer = None;
+            self.select_edge(true);
         }
     }
 
@@ -393,8 +437,8 @@ impl App {
         let changed = !marks.is_empty();
         let fresh = self.fresh_visible(start, end);
         self.room_ui_mut().fresh.extend(fresh);
-        for (target, id) in marks {
-            let _ = self.engine.mark_read(&target, &id);
+        for (target, up_to) in marks {
+            self.act(Action::Engine(Command::MarkRead { target, up_to }));
         }
         changed
     }
@@ -418,15 +462,13 @@ impl App {
     }
 
     pub fn demo_late_reply(&mut self) {
-        demo::late_reply(&mut self.engine, &self.question, self.demo_count);
-        self.demo_count += 1;
+        self.act(Action::DemoLateReply);
         self.status = "Démo : réponse tardive reçue dans le fil de la question du salon A.".into();
     }
 
     pub fn demo_new_message(&mut self) {
         let room = self.room_id().clone();
-        demo::new_message(&mut self.engine, &room, self.demo_count);
-        self.demo_count += 1;
+        self.act(Action::DemoNewMessage(room));
         self.status = "Démo : nouveau message reçu dans ce salon.".into();
     }
 
