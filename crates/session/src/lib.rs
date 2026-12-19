@@ -60,6 +60,7 @@ use matrix_sdk::store::RoomLoadSettings;
 use matrix_sdk::utils::UrlOrQuery;
 use matrix_sdk::utils::local_server::LocalServerBuilder;
 use matrix_sdk::{Client, LoopCtrl, Room, SessionChange};
+use matrix_sdk::{ComposerDraft, ComposerDraftType};
 use tokio::sync::mpsc;
 
 /// Nom des entrées du Trousseau.
@@ -311,7 +312,9 @@ async fn run(
             match command {
                 Command::Send { target, body } => {
                     let _ = send(&sender, &target, &body).await;
+                    save_draft(&sender, &target, "").await;
                 }
+                Command::SetDraft { target, text } => save_draft(&sender, &target, &text).await,
                 Command::SendFile { target, path } => {
                     if let Err(e) = send_file(&sender, &target, &path).await {
                         let text = format!("Envoi du fichier impossible : {e}");
@@ -410,7 +413,6 @@ async fn run(
                     }
                 }
                 Command::VerifyCancel => cancel_verification().await,
-                _ => {}
             }
         }
     });
@@ -1041,12 +1043,71 @@ async fn load_cached(room: &Room, apply: &Apply, first: bool) {
     // Positions de lecture du serveur (partagées avec Element) ; au premier
     // passage, ce qui n'a pas d'accusé est considéré comme lu.
     let receipts = room_receipts(room, first).await;
+    // Brouillons gardés dans la base locale (chiffrée) : celui du salon et
+    // ceux des fils connus, au premier passage seulement.
+    let mut drafts = Vec::new();
+    if first {
+        let rid = RoomId(room.room_id().to_string());
+        let mut roots: Vec<Option<OwnedEventId>> = vec![None];
+        if let Ok(events) = cache.events().await {
+            for event in &events {
+                if let Some(Decoded::Message(_, Some(root))) = decode(event, &Me::default())
+                    && let Ok(id) = OwnedEventId::try_from(root.0.as_str())
+                    && !roots.contains(&Some(id.clone()))
+                {
+                    roots.push(Some(id));
+                }
+            }
+        }
+        for root in roots {
+            if let Ok(Some(draft)) = room.load_composer_draft(root.as_deref()).await
+                && !draft.plain_text.is_empty()
+            {
+                let target = match root {
+                    Some(root) => Target::Thread(rid.clone(), EventId(root.to_string())),
+                    None => Target::Room(rid.clone()),
+                };
+                drafts.push((target, draft.plain_text));
+            }
+        }
+    }
     apply(Box::new(move |e| {
         for change in changes {
             change(e);
         }
         receipts(e);
+        // Un brouillon déjà commencé dans une fenêtre n'est pas écrasé.
+        for (target, text) in drafts {
+            if e.draft(&target).is_empty() {
+                e.set_draft(&target, text);
+            }
+        }
     }));
+}
+
+/// Brouillon rangé dans la base locale du SDK (chiffrée) ; vide : effacé.
+async fn save_draft(client: &Client, target: &Target, text: &str) {
+    let (room, root) = match target {
+        Target::Room(room) => (room, None),
+        Target::Thread(room, root) => (room, OwnedEventId::try_from(root.0.as_str()).ok()),
+    };
+    let Some(room) = joined(client, room) else {
+        return;
+    };
+    let _ = if text.is_empty() {
+        room.clear_composer_draft(root.as_deref()).await
+    } else {
+        room.save_composer_draft(
+            ComposerDraft {
+                plain_text: text.to_owned(),
+                html_text: None,
+                draft_type: ComposerDraftType::NewMessage,
+                attachments: Vec::new(),
+            },
+            root.as_deref(),
+        )
+        .await
+    };
 }
 
 /// Mes accusés de lecture dans ce salon (conversation et chaque fil connu),
@@ -1417,6 +1478,7 @@ enum Decoded {
 }
 
 /// Qui je suis, pour repérer les mentions.
+#[derive(Default)]
 struct Me {
     id: String,
     local: String,
