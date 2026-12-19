@@ -105,9 +105,9 @@ pub fn open_main(main_block: Option<&str>, command: &[String]) -> Result<Opened,
     {
         return Ok(Opened::Focused);
     }
-    let labels = window_labels(&run(&["window", "ls", "--json"])?)?;
-    if labels.iter().any(|l| l == MAIN_LABEL) {
-        run(&["focus", MAIN_LABEL])?;
+    let listing = run(&["window", "ls", "--json"])?;
+    if let Some(window) = window_id(&listing, MAIN_LABEL)? {
+        focus_window(&listing, &window)?;
         return Ok(Opened::Focused);
     }
     let mut args: Vec<&str> = vec!["window", "new", MAIN_LABEL, "--"];
@@ -120,12 +120,12 @@ pub fn open_main(main_block: Option<&str>, command: &[String]) -> Result<Opened,
 /// `switch`, l'onglet passe au premier plan ; sinon, on reste où l'on est.
 pub fn open(target: &Target, command: &[String], switch: bool) -> Result<Opened, RexError> {
     let label = window_label(target);
-    let labels = window_labels(&run(&["window", "ls", "--json"])?)?;
-    if labels.iter().any(|l| l == &label) {
+    let listing = run(&["window", "ls", "--json"])?;
+    if let Some(window) = window_id(&listing, &label)? {
         if !switch {
             return Ok(Opened::AlreadyOpen);
         }
-        run(&["focus", &label])?;
+        focus_window(&listing, &window)?;
         return Ok(Opened::Focused);
     }
     let focus = if switch {
@@ -136,7 +136,42 @@ pub fn open(target: &Target, command: &[String], switch: bool) -> Result<Opened,
     let mut args: Vec<&str> = vec!["window", "new", &label, focus, "--"];
     args.extend(command.iter().map(String::as_str));
     run(&args)?;
+    if switch {
+        // Rex ne bascule pas toujours de lui-même vers la fenêtre créée :
+        // on la rend active par l'API, dans la session de l'appelant.
+        let listing = run(&["window", "ls", "--json"])?;
+        if let Some(window) = window_id(&listing, &label)? {
+            focus_window(&listing, &window)?;
+        }
+    }
     Ok(Opened::Created)
+}
+
+/// Identifiant de la fenêtre portant ce nom, dans la liste `window ls --json`.
+fn window_id(json: &str, label: &str) -> Result<Option<String>, RexError> {
+    let value: serde_json::Value =
+        serde_json::from_str(json).map_err(|e| RexError::Output(e.to_string()))?;
+    Ok(value
+        .get("windows")
+        .and_then(|w| w.as_array())
+        .into_iter()
+        .flatten()
+        .find(|w| w.get("label").and_then(|l| l.as_str()) == Some(label))
+        .and_then(|w| w.get("window_id").and_then(|i| i.as_str()))
+        .map(str::to_owned))
+}
+
+/// Rend une fenêtre active (`session.focus_window`), dans la session de la liste.
+fn focus_window(listing: &str, window: &str) -> Result<(), RexError> {
+    let value: serde_json::Value =
+        serde_json::from_str(listing).map_err(|e| RexError::Output(e.to_string()))?;
+    let session = value
+        .get("session_id")
+        .and_then(|s| s.as_str())
+        .ok_or_else(|| RexError::Output("champ « session_id » absent".into()))?;
+    let input = serde_json::json!({ "session_id": session, "window_id": window }).to_string();
+    run(&["api", "call", "session.focus_window", &input])?;
+    Ok(())
 }
 
 /// Ouvre une adresse dans le navigateur : par `rex open` (navigateur de la
