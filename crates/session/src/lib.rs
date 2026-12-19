@@ -97,10 +97,9 @@ pub fn login(
             std::fs::remove_dir_all(&dir).map_err(|e| format!("{} : {e}", dir.display()))?;
         }
         create_private_dir(&dir)?;
+        // Phrase secrète de la base locale : gardée en mémoire pendant la
+        // connexion, rangée dans le Trousseau seulement une fois connecté.
         let passphrase = random_secret()?;
-        keychain("store")?
-            .set_password(&passphrase)
-            .map_err(|e| format!("Trousseau : {e}"))?;
 
         let client = Client::builder()
             .homeserver_url(&config.server.homeserver)
@@ -146,6 +145,7 @@ pub fn login(
         let session = oauth
             .full_session()
             .ok_or_else(|| "session absente après la connexion".to_owned())?;
+        store_secret("store", &passphrase)?;
         save_session(&session)?;
         Ok(session.user.meta.user_id.to_string())
     })
@@ -408,8 +408,19 @@ fn keychain(account: &str) -> Result<keyring::Entry, String> {
 
 fn save_session(session: &OAuthSession) -> Result<(), String> {
     let json = serde_json::to_string(session).map_err(|e| e.to_string())?;
-    keychain("session")?
-        .set_password(&json)
+    store_secret("session", &json)
+}
+
+/// Écrit un secret dans le Trousseau, en remplaçant une entrée existante.
+fn store_secret(account: &str, secret: &str) -> Result<(), String> {
+    let entry = keychain(account)?;
+    if entry.set_password(secret).is_ok() {
+        return Ok(());
+    }
+    // Entrée laissée par une tentative précédente : la retirer puis réécrire.
+    let _ = entry.delete_credential();
+    entry
+        .set_password(secret)
         .map_err(|e| format!("Trousseau : {e}"))
 }
 
