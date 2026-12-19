@@ -4,13 +4,83 @@
 
 Nom envisagé : **maTrUIx** (Matrix, TUI, UI… et une truie).
 
-Client Matrix pour le terminal [Rex](https://terminaltrove.com/terminals/rex-terminal/) : fils intercalés qui restent à leur place, lu/non-lu par fil, un salon ou un fil par onglet Rex, avatars et images dans le terminal, administration par commandes de chat. Les salles vidéo et la connexion s’ouvrent dans le navigateur.
+Client [Matrix](https://matrix.org) pour le terminal [Rex](https://terminaltrove.com/terminals/rex-terminal/), aussi agréable au clavier qu’à la souris : avatars et images dans le terminal, fils de discussion qui restent à leur place sous leur message, un salon ou un fil par onglet Rex. La connexion et les salles vidéo s’ouvrent dans le navigateur.
 
-## État
+> **Projet en cours de développement.** La V1 vise un seul utilisateur, dans Rex uniquement, sur un serveur Synapse avec authentification MAS (OAuth 2.0). Une vue Web, autre vue du même moteur, est prévue en V2. Tout est décrit dans le [cahier des charges](CAHIER-DES-CHARGES.md).
 
-**Jalon 1 en cours : maquette fictive dans Rex** (deux salons fictifs, sans serveur ni compte ; `cargo run -p tui`). La V1 vise un seul utilisateur, dans Rex uniquement, sur un serveur Synapse avec authentification MAS. Une vue Web, autre vue du même moteur, est prévue en V2.
+## Ce qui fonctionne
 
-Tout est décrit dans le [cahier des charges](CAHIER-DES-CHARGES.md).
+- **Première connexion guidée** : l’assistant interroge le serveur (homeserver, MAS, synchronisation simplifiée), puis la connexion se fait par ton SSO dans le navigateur. Le client ne voit jamais de mot de passe.
+- **Tes vrais salons** : historique récent, nouveaux messages en direct, envoi dans un salon ou dans un fil (fils Matrix standard, compatibles Element).
+- **Conversations** : avatars du serveur (initiales à défaut), tri par dernière activité ou alphabétique, recherche par nom.
+- **Fils intercalés** : un fil reste sous son message, se déplie sur place, et l’on y répond sans quitter la conversation. Lu/non-lu par fil, saut au prochain fil non lu.
+- **Onglets Rex** : un salon ou un fil s’ouvre seul dans un onglet, en plein écran ; un seul onglet par cible ; reprise des onglets après un redémarrage de Rex ; état des non-lus signalé à Rex.
+- **Un seul moteur partagé** entre toutes les fenêtres : mêmes brouillons, mêmes non-lus, une seule session Matrix.
+
+**Pas encore** : messages chiffrés (vérification de l’appareil à venir : ils s’affichent comme illisibles), accusés de lecture envoyés au serveur, modifications et réactions, pièces jointes, mentions et notifications, commandes `/admin`.
+
+## Prérequis
+
+- macOS et le terminal **Rex** (les autres terminaux ne sont pas pris en charge).
+- Rust, par [rustup](https://rustup.rs) ; la version est fixée par `rust-toolchain.toml`.
+- Un serveur Matrix avec authentification **MAS** (Matrix Authentication Service).
+
+## Lancer
+
+Dans un onglet Rex :
+
+```sh
+cargo build                 # la première compilation prend quelques minutes
+target/debug/tui
+```
+
+Au premier lancement, l’assistant demande le nom de ton serveur, puis ouvre la connexion dans le navigateur.
+
+## Raccourcis
+
+| Touche | Effet |
+|---|---|
+| `Tab` | passer de la liste des conversations à la conversation |
+| `↑` `↓` | conversation ou message précédent / suivant |
+| `/` | chercher une conversation par son nom |
+| `s` | trier : dernière active en haut, ou alphabétique |
+| `Entrée` | ouvrir la conversation ; déplier ou replier un fil |
+| `i` | écrire dans la conversation |
+| `r` | répondre dans le fil du message choisi |
+| `n` | aller au prochain fil non lu ; `b` pour revenir |
+| `o` / `O` | ouvrir le salon / le fil dans un onglet Rex |
+| `Ctrl+O` / `Ctrl+Maj+O` | même chose, sans quitter la fenêtre |
+| `m` | depuis un onglet : revenir à la fenêtre principale |
+| `q` | quitter |
+
+La souris fonctionne aussi : clic pour choisir, molette pour faire défiler.
+
+## Données locales
+
+- **Configuration** : `~/.config/matrix-terminal-client/config.toml` (serveur, préférences ; aucun secret). Le supprimer relance l’assistant.
+- **Session et clé de la base locale** : dans le Trousseau macOS (service `matrix-terminal-client`).
+- **Base du SDK Matrix**, chiffrée : `~/Library/Application Support/matrix-terminal-client/store`.
+- **Vignettes des avatars** : `~/Library/Caches/matrix-terminal-client/avatars`.
+
+Fichiers et dossiers ne sont lisibles que par toi. Le moteur partagé communique avec les fenêtres par une socket Unix privée, sans aucune écoute réseau.
+
+## Organisation du code
+
+Espace de travail Rust (matrix-rust-sdk, ratatui, ratatui-image) :
+
+| Crate | Rôle |
+|---|---|
+| `engine` | état : salons, fils, lu/non-lu, brouillons ; ne connaît ni le terminal ni Rex |
+| `session` | seul endroit qui parle au serveur Matrix : découverte, connexion OAuth, synchronisation, envois |
+| `link` | moteur partagé entre les fenêtres, par socket Unix |
+| `config` | fichier de configuration |
+| `rex-adapter` | tout ce qui est propre à Rex : onglets, reprise, état, ouverture du navigateur |
+| `tui` | interface : assistant, conversation en cartes, écran d’ouverture |
+
+```sh
+cargo test                                  # tests
+cargo clippy --all-targets -- -D warnings   # lint
+```
 
 ## Licence
 
