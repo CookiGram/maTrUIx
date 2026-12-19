@@ -79,6 +79,8 @@ pub enum Backend {
 pub struct App {
     /// Copie locale de l'état du moteur (remplacée à chaque mise à jour).
     pub engine: Engine,
+    /// Onglet consacré à un salon ou à un fil : il n'affiche que lui, en plein écran.
+    pub pinned: Option<Target>,
     backend: Backend,
     pub rooms: Vec<RoomId>,
     pub current: usize,
@@ -97,6 +99,7 @@ impl App {
         let rooms = engine.rooms().into_iter().map(|r| r.id).collect();
         let mut app = App {
             engine,
+            pinned: open.clone(),
             backend,
             rooms,
             current: 0,
@@ -229,7 +232,42 @@ impl App {
         }
     }
 
+    /// Index du message parent, dans un onglet consacré à un fil.
+    pub fn pinned_thread(&self) -> Option<usize> {
+        let Some(Target::Thread(room, root)) = &self.pinned else {
+            return None;
+        };
+        self.engine.room(room)?.main_index(root)
+    }
+
+    /// Quitter la conversation pour la liste des salons (sauf dans un onglet).
+    pub fn leave_timeline(&mut self) {
+        if self.pinned.is_none() {
+            self.focus = Focus::Rooms;
+        }
+    }
+
+    /// Revient à la fenêtre principale (depuis un onglet de salon ou de fil).
+    pub fn back_to_main(&mut self) {
+        let command = match std::env::current_exe() {
+            Ok(exe) => vec![exe.to_string_lossy().into_owned()],
+            Err(e) => {
+                self.status = format!("Exécutable introuvable : {e}");
+                return;
+            }
+        };
+        let block = std::fs::read_to_string(link::main_block_file()).ok();
+        self.status = match rex_adapter::open_main(block.as_deref().map(str::trim), &command) {
+            Ok(rex_adapter::Opened::Focused) => String::new(),
+            Ok(rex_adapter::Opened::Created) => "Fenêtre principale ouverte.".into(),
+            Err(e) => format!("Rex : {e}"),
+        };
+    }
+
     pub fn toggle_focus(&mut self) {
+        if self.pinned.is_some() {
+            return;
+        }
         self.focus = match self.focus {
             Focus::Rooms => Focus::Timeline,
             Focus::Timeline => Focus::Rooms,
@@ -237,11 +275,17 @@ impl App {
     }
 
     pub fn move_room(&mut self, delta: isize) {
+        if self.pinned.is_some() {
+            return;
+        }
         let next = self.current.saturating_add_signed(delta);
         self.select_room(next.min(self.rooms.len() - 1));
     }
 
     pub fn move_selection(&mut self, delta: isize) {
+        if self.pinned_thread().is_some() {
+            return;
+        }
         let len = self.main_len();
         if len == 0 {
             return;
@@ -296,6 +340,11 @@ impl App {
     }
 
     pub fn start_room_message(&mut self) {
+        // Dans un onglet de fil, on écrit dans le fil.
+        if self.pinned_thread().is_some() {
+            self.start_reply();
+            return;
+        }
         self.composer = Some(Target::Room(self.room_id().clone()));
         self.focus = Focus::Timeline;
         self.room_ui_mut().follow = true;
@@ -336,6 +385,9 @@ impl App {
 
     /// Fil non lu suivant : le déplie et le place en haut de la vue.
     pub fn next_unread_thread(&mut self) {
+        if self.pinned_thread().is_some() {
+            return;
+        }
         let Some(room) = self.engine.room(self.room_id()) else {
             return;
         };

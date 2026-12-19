@@ -103,7 +103,24 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let title = ui::window_title(&app, title.as_ref());
     set_window_look(&title);
+    // Fenêtre principale : noter son bloc Rex pour que les onglets y reviennent (m).
+    let main_block = if app.pinned.is_none() {
+        std::env::var("REX_BLOCK").ok().filter(|b| !b.is_empty())
+    } else {
+        None
+    };
+    if let Some(block) = &main_block {
+        let _ = std::fs::write(link::main_block_file(), block);
+    }
     let result = run(&mut terminal, &mut app, &wake_rx);
+    if let Some(block) = &main_block
+        && std::fs::read_to_string(link::main_block_file())
+            .ok()
+            .as_deref()
+            == Some(block)
+    {
+        let _ = std::fs::remove_file(link::main_block_file());
+    }
     // Sortie voulue (q, Ctrl+C) : Rex ne doit pas relancer cette fenêtre.
     if app.quit
         && let Some(token) = &resume_token
@@ -240,6 +257,7 @@ fn handle_key(app: &mut App, key: KeyEvent) {
         KeyCode::Tab => app.toggle_focus(),
         KeyCode::F(5) => app.demo_late_reply(),
         KeyCode::F(6) => app.demo_new_message(),
+        KeyCode::Char('m') if app.pinned.is_some() => app.back_to_main(),
         KeyCode::Char('o') => app.open_in_rex(false),
         KeyCode::Char('O') => app.open_in_rex(true),
         _ => match app.focus {
@@ -261,7 +279,7 @@ fn handle_key(app: &mut App, key: KeyEvent) {
                 KeyCode::Char('i') => app.start_room_message(),
                 KeyCode::Char('n') => app.next_unread_thread(),
                 KeyCode::Char('b') => app.go_back(),
-                KeyCode::Left | KeyCode::Esc => app.focus = Focus::Rooms,
+                KeyCode::Left | KeyCode::Esc => app.leave_timeline(),
                 _ => {}
             },
         },

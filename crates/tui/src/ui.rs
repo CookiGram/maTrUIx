@@ -293,7 +293,10 @@ fn draw_room_band(frame: &mut Frame, app: &App, room: &engine::Room, area: Rect)
         stripe.clone(),
         Span::raw("      "),
         Span::styled(
-            room.name.clone(),
+            match app.pinned_thread() {
+                Some(_) => format!("🧵 Fil · {}", room.name),
+                None => room.name.clone(),
+            },
             Style::new().fg(Color::White).add_modifier(Modifier::BOLD),
         ),
     ];
@@ -484,12 +487,22 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     );
     let [main, footer] =
         Layout::vertical([Constraint::Min(5), Constraint::Length(1)]).areas(frame.area());
+    // Onglet consacré à un salon ou à un fil : la conversation seule, plein écran.
+    // Dans un onglet de fil, on écrit dans le fil : pas de champ du salon en bas.
+    let pinned = app.pinned.is_some();
+    let thread_tab = app.pinned_thread().is_some();
+    let sidebar = if pinned { 0 } else { 36 };
     let [left, right] =
-        Layout::horizontal([Constraint::Length(36), Constraint::Min(30)]).areas(main);
+        Layout::horizontal([Constraint::Length(sidebar), Constraint::Min(30)]).areas(main);
+    let composer_h = if thread_tab { 0 } else { 3 };
     let [timeline_area, composer_area] =
-        Layout::vertical([Constraint::Min(3), Constraint::Length(3)]).areas(right);
+        Layout::vertical([Constraint::Min(3), Constraint::Length(composer_h)]).areas(right);
 
-    let rooms_inner = draw_rooms(frame, app, left);
+    let rooms_inner = if pinned {
+        Rect::default()
+    } else {
+        draw_rooms(frame, app, left)
+    };
 
     // Conversation affichée.
     let room_id = app.room_id().clone();
@@ -638,6 +651,25 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     // Raccourcis visibles à l'écran.
     let hints: &[(&str, &str)] = if app.composer.is_some() {
         &[("Entrée", "envoyer"), ("Échap", "fermer, brouillon gardé")]
+    } else if thread_tab {
+        &[
+            ("r", "répondre"),
+            ("m", "fenêtre principale"),
+            ("o", "salon en onglet"),
+            ("F5", "démo"),
+            ("q", "fermer"),
+        ]
+    } else if pinned {
+        &[
+            ("↑↓", "message"),
+            ("Entrée", "fil"),
+            ("r", "répondre"),
+            ("i", "écrire"),
+            ("n", "fil non lu"),
+            ("O", "fil en onglet"),
+            ("m", "fenêtre principale"),
+            ("q", "fermer"),
+        ]
     } else {
         match app.focus {
             Focus::Rooms => &[

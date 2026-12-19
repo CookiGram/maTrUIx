@@ -24,8 +24,10 @@ pub fn build(app: &App, room: &Room, ui: &RoomUi, width: usize) -> Timeline {
     // Les séparateurs s'alignent sur la largeur des cartes.
     let band = (CARD_X + card_max).min(width);
     let main = room.main();
-    let first_unread =
-        (0..main.len()).find(|&i| !room.is_main_read(i) || ui.fresh.contains(&main[i].id));
+    let only = app.pinned_thread();
+    let first_unread = (0..main.len())
+        .find(|&i| !room.is_main_read(i) || ui.fresh.contains(&main[i].id))
+        .filter(|_| only.is_none());
 
     t.push(
         LineKind::Separator(0),
@@ -33,6 +35,9 @@ pub fn build(app: &App, room: &Room, ui: &RoomUi, width: usize) -> Timeline {
     );
 
     for (i, message) in main.iter().enumerate() {
+        if only.is_some_and(|o| o != i) {
+            continue;
+        }
         let selected = i == ui.selected;
         let focused = selected && app.focus == Focus::Timeline;
         let is_new = !room.is_main_read(i) || ui.fresh.contains(&message.id);

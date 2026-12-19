@@ -62,6 +62,12 @@ pub fn socket_path() -> PathBuf {
         .join("engine.sock")
 }
 
+/// Fichier où la fenêtre principale note son bloc Rex, pour que les onglets
+/// puissent y revenir.
+pub fn main_block_file() -> PathBuf {
+    socket_path().with_file_name("main-block")
+}
+
 /// État du moteur partagé (fictif au jalon 1).
 pub struct Host {
     pub engine: Engine,

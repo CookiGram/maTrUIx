@@ -91,6 +91,28 @@ fn run(args: &[&str]) -> Result<String, RexError> {
 
 /// Ouvre la cible dans un onglet Rex : sélectionne la fenêtre existante,
 /// ou en crée une qui lance `command` (le client, positionné sur la cible).
+/// Nom de la fenêtre principale quand c'est un onglet qui l'a créée.
+pub const MAIN_LABEL: &str = "mx:main";
+
+/// Revient à la fenêtre principale : le bloc qu'elle a déclaré (`main_block`),
+/// sinon une fenêtre `mx:main`, créée avec `command` si besoin.
+pub fn open_main(main_block: Option<&str>, command: &[String]) -> Result<Opened, RexError> {
+    if let Some(block) = main_block
+        && run(&["focus", block]).is_ok()
+    {
+        return Ok(Opened::Focused);
+    }
+    let labels = window_labels(&run(&["window", "ls", "--json"])?)?;
+    if labels.iter().any(|l| l == MAIN_LABEL) {
+        run(&["focus", MAIN_LABEL])?;
+        return Ok(Opened::Focused);
+    }
+    let mut args: Vec<&str> = vec!["window", "new", MAIN_LABEL, "--"];
+    args.extend(command.iter().map(String::as_str));
+    run(&args)?;
+    Ok(Opened::Created)
+}
+
 pub fn open(target: &Target, command: &[String]) -> Result<Opened, RexError> {
     let label = window_label(target);
     let labels = window_labels(&run(&["window", "ls", "--json"])?)?;
