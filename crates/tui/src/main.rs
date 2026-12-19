@@ -29,6 +29,12 @@ enum Wake {
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    // Jeton de reprise de Rex : le garder pour soi, ne pas le transmettre aux
+    // processus lancés ensuite (moteur, onglets), comme le demande le protocole.
+    let resume_token = std::env::var(rex_adapter::resume::TOKEN_VAR).ok();
+    // SAFETY : aucun autre fil n'existe encore à ce stade du démarrage.
+    unsafe { std::env::remove_var(rex_adapter::resume::TOKEN_VAR) };
+
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.first().map(String::as_str) == Some("--engine-server") {
         // Processus du moteur partagé, lancé par la première fenêtre.
@@ -78,13 +84,53 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     execute!(stdout(), EnableMouseCapture)?;
     // Titre de l'onglet (sauvegardé puis restauré) et couleur de fond par défaut
     // du terminal, pour que la marge de la fenêtre Rex prenne la couleur de l'appli.
+    // Commande qui relance cette fenêtre sur la même cible après un redémarrage de Rex.
+    if let Some(token) = &resume_token {
+        let mut argv = vec![std::env::current_exe()?.to_string_lossy().into_owned()];
+        if let Some(target) = &title {
+            argv.extend(["--open".to_owned(), target.to_address()]);
+        }
+        let cwd = std::env::current_dir()
+            .ok()
+            .map(|d| d.to_string_lossy().into_owned());
+        emit(&rex_adapter::resume::report(
+            token,
+            std::process::id(),
+            unix_time(),
+            &argv,
+            cwd.as_deref(),
+        ));
+    }
     let title = ui::window_title(&app, title.as_ref());
     set_window_look(&title);
     let result = run(&mut terminal, &mut app, &wake_rx);
+    // Sortie voulue (q, Ctrl+C) : Rex ne doit pas relancer cette fenêtre.
+    if app.quit
+        && let Some(token) = &resume_token
+    {
+        emit(&rex_adapter::resume::clear(
+            token,
+            std::process::id(),
+            unix_time(),
+        ));
+    }
     restore_window_look();
     let _ = execute!(stdout(), DisableMouseCapture);
     ratatui::restore();
     result.map_err(Into::into)
+}
+
+fn emit(sequence: &str) {
+    use std::io::Write;
+    let mut out = stdout();
+    let _ = out.write_all(sequence.as_bytes());
+    let _ = out.flush();
+}
+
+fn unix_time() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
 }
 
 /// XTWINOPS 22 sauvegarde le titre, OSC 2 le change, OSC 11 change le fond par défaut.
