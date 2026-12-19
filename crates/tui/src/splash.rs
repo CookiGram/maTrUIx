@@ -105,7 +105,7 @@ impl Splash {
     fn cover(&self, f: &mut Frame) {
         let area = f.area();
         f.render_widget(Clear, area);
-        f.render_widget(Block::new().style(Style::new().bg(theme::APP_BG)), area);
+        f.render_widget(Block::new().style(Style::new().bg(theme::app_bg())), area);
         if let Some(protocol) = self.images.get("logo", self.size) {
             f.render_widget(Image::new(protocol), self.logo);
         }
@@ -142,7 +142,7 @@ impl Splash {
                     Color::Rgb(20, 230 - (age as u8) * 25, 70)
                 };
                 let bg = match under.bg {
-                    Color::Reset => theme::APP_BG,
+                    Color::Reset => theme::app_bg(),
                     bg => bg,
                 };
                 cell.reset();

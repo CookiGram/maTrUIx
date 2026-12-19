@@ -34,6 +34,10 @@ pub struct Display {
     /// `"alphabetique"`.
     #[serde(default)]
     pub room_order: RoomOrder,
+    /// Palette de couleurs (`"bleu-nuit"`, `"catppuccin"`, `"tokyo-night"`,
+    /// `"nord"`, `"gruvbox"`, `"dracula"`) ; vide : la palette par défaut.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub theme: String,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -160,6 +164,7 @@ mod tests {
             }),
             display: Display {
                 room_order: RoomOrder::Alphabetical,
+                theme: "nord".into(),
             },
         };
         save(&path, &config).unwrap();

@@ -10,6 +10,7 @@ mod clipboard;
 mod format;
 mod notify;
 mod splash;
+mod theme;
 mod ui;
 mod wizard;
 
@@ -108,6 +109,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             None
         }
     };
+    // Couleurs choisies, dès l'assistant et l'écran d'ouverture.
+    if let Some(config) = &settings {
+        theme::select(&config.display.theme);
+    }
     if open.is_none() && setup_note.is_none() {
         // Pas de fichier : assistant ; pas encore de compte : connexion SSO.
         if settings.is_none() {
@@ -289,7 +294,7 @@ fn unix_time() -> u64 {
 /// XTWINOPS 22 sauvegarde le titre, OSC 2 le change, OSC 11 change le fond par défaut.
 fn set_window_look(title: &str) {
     use std::io::Write;
-    let (r, g, b) = match ui::theme::APP_BG {
+    let (r, g, b) = match ui::theme::app_bg() {
         ratatui::style::Color::Rgb(r, g, b) => (r, g, b),
         _ => (0, 0, 0),
     };
@@ -481,6 +486,7 @@ fn handle_key(app: &mut App, key: KeyEvent) {
         KeyCode::Char('q') => app.quit = true,
         KeyCode::Char('/') if app.pinned.is_none() => app.start_search(),
         KeyCode::Char('V') if app.live => app.start_recovery(),
+        KeyCode::Char('T') => app.next_theme(),
         KeyCode::Tab => app.toggle_focus(),
         KeyCode::F(5) if !app.live => app.demo_late_reply(),
         KeyCode::F(6) if !app.live => app.demo_new_message(),

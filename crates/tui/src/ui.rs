@@ -17,34 +17,7 @@ use crate::app::{App, Focus, LineKind, TimelineStyle};
 use crate::avatars::{AvatarSize, room_key};
 use crate::cards;
 
-pub mod theme {
-    use ratatui::style::Color;
-
-    pub const ACCENT: Color = Color::Rgb(90, 180, 220);
-    pub const UNREAD: Color = Color::Rgb(240, 190, 60);
-    pub const DRAFT: Color = Color::Rgb(200, 130, 220);
-    pub const DIM: Color = Color::Rgb(125, 131, 145);
-    pub const BORDER: Color = Color::Rgb(72, 78, 94);
-    pub const TEXT: Color = Color::Rgb(222, 226, 234);
-    // Fonds (palette « bleu nuit ») : fenêtre, colonnes, puis cartes plus claires.
-    pub const APP_BG: Color = Color::Rgb(10, 13, 24);
-    pub const SIDEBAR_BG: Color = Color::Rgb(15, 21, 42);
-    pub const TIMELINE_BG: Color = Color::Rgb(24, 29, 44);
-    pub const COMPOSER_BG: Color = Color::Rgb(32, 39, 60);
-    pub const CARD_BG: Color = Color::Rgb(41, 50, 72);
-    pub const OWN_CARD_BG: Color = Color::Rgb(53, 44, 80);
-    pub const CARD_BG_SEL: Color = Color::Rgb(52, 70, 104);
-    pub const THREAD_BG: Color = Color::Rgb(28, 35, 54);
-    pub const PANEL_SEL: Color = Color::Rgb(36, 52, 92);
-    /// Mentions : rose vif, distinct du jaune des non-lus.
-    pub const MENTION: Color = Color::Rgb(240, 110, 150);
-    /// Pastilles des réactions ; les miennes en bleu doux.
-    pub const CHIP_BG: Color = Color::Rgb(58, 68, 94);
-    pub const ACCENT_SOFT: Color = Color::Rgb(45, 92, 120);
-    /// Code en ligne et blocs de code.
-    pub const CODE: Color = Color::Rgb(160, 220, 170);
-    pub const CODE_BG: Color = Color::Rgb(20, 26, 40);
-}
+pub(crate) use crate::theme;
 
 const PALETTE: [Color; 6] = [
     Color::Rgb(100, 150, 230),
@@ -129,10 +102,10 @@ pub fn separator(label: &str, width: usize, color: Color) -> Line<'static> {
     Line::from(vec![
         Span::styled(
             format!(" {}", "─".repeat(side)),
-            Style::new().fg(theme::BORDER),
+            Style::new().fg(theme::border()),
         ),
         Span::styled(label, Style::new().fg(color).add_modifier(Modifier::BOLD)),
-        Span::styled("─".repeat(side), Style::new().fg(theme::BORDER)),
+        Span::styled("─".repeat(side), Style::new().fg(theme::border())),
     ])
 }
 
@@ -324,9 +297,9 @@ fn panel(title: String, focused: bool, bg: Color) -> Block<'static> {
         .style(Style::new().bg(bg))
         .border_type(BorderType::Rounded)
         .border_style(Style::new().fg(if focused {
-            theme::ACCENT
+            theme::accent()
         } else {
-            theme::BORDER
+            theme::border()
         }))
         .title(Span::styled(
             title,
@@ -407,7 +380,7 @@ fn mix(color: Color, base: Color, amount: f32) -> Color {
 /// sur un fond teinté de la couleur du salon.
 fn draw_room_band(frame: &mut Frame, app: &App, room: &engine::Room, area: Rect) {
     let color = room_color(&room.id);
-    let bg = mix(color, theme::TIMELINE_BG, 0.30);
+    let bg = mix(color, theme::timeline_bg(), 0.30);
     frame.render_widget(Block::new().style(Style::new().bg(bg)), area);
 
     // Membres : auteurs des messages et des réponses, dans l'ordre d'apparition.
@@ -440,14 +413,14 @@ fn draw_room_band(frame: &mut Frame, app: &App, room: &engine::Room, area: Rect)
         first.push(Span::raw("  "));
         first.push(Span::styled(
             format!(" {} ", plural(unread, "non lu", "non lus")),
-            Style::new().bg(theme::UNREAD).fg(Color::Black),
+            Style::new().bg(theme::unread()).fg(Color::Black),
         ));
     }
     if threads > 0 {
         first.push(Span::raw(" "));
         first.push(Span::styled(
             format!(" ↳ {} ", plural(threads, "fil actif", "fils actifs")),
-            Style::new().bg(theme::ACCENT).fg(Color::Black),
+            Style::new().bg(theme::accent()).fg(Color::Black),
         ));
     }
     let topic = if room.topic.is_empty() {
@@ -463,8 +436,11 @@ fn draw_room_band(frame: &mut Frame, app: &App, room: &engine::Room, area: Rect)
     let second = vec![
         stripe,
         Span::raw("      "),
-        Span::styled(topic, Style::new().fg(theme::TEXT)),
-        Span::styled(members_label, Style::new().fg(mix(color, theme::TEXT, 0.5))),
+        Span::styled(topic, Style::new().fg(theme::text())),
+        Span::styled(
+            members_label,
+            Style::new().fg(mix(color, theme::text(), 0.5)),
+        ),
     ];
     frame.render_widget(
         Paragraph::new(vec![Line::from(first), Line::from(second)]).style(Style::new().bg(bg)),
@@ -503,7 +479,7 @@ fn draw_rooms(frame: &mut Frame, app: &App, area: Rect) -> Rect {
             },
         },
         app.focus == Focus::Rooms,
-        theme::SIDEBAR_BG,
+        theme::sidebar_bg(),
     );
     let panel_inner = block.inner(area);
     frame.render_widget(block, area);
@@ -521,9 +497,9 @@ fn draw_rooms(frame: &mut Frame, app: &App, area: Rect) -> Rect {
         }
         let current = Some(i) == chosen;
         let bg = if current {
-            theme::PANEL_SEL
+            theme::panel_sel()
         } else {
-            theme::SIDEBAR_BG
+            theme::sidebar_bg()
         };
         let unread = summary.unread_main > 0 || summary.unread_threads > 0;
         let mut name_style = Style::new().bg(bg);
@@ -535,7 +511,7 @@ fn draw_rooms(frame: &mut Frame, app: &App, area: Rect) -> Rect {
             pills.push(Span::styled(
                 format!(" @{} ", summary.mentions),
                 Style::new()
-                    .bg(theme::MENTION)
+                    .bg(theme::mention())
                     .fg(Color::Black)
                     .add_modifier(Modifier::BOLD),
             ));
@@ -545,7 +521,7 @@ fn draw_rooms(frame: &mut Frame, app: &App, area: Rect) -> Rect {
             pills.push(Span::styled(
                 format!(" {} ", summary.unread_main),
                 Style::new()
-                    .bg(theme::UNREAD)
+                    .bg(theme::unread())
                     .fg(Color::Black)
                     .add_modifier(Modifier::BOLD),
             ));
@@ -557,7 +533,7 @@ fn draw_rooms(frame: &mut Frame, app: &App, area: Rect) -> Rect {
             pills.push(Span::styled(
                 format!(" ↳{} ", summary.unread_threads),
                 Style::new()
-                    .bg(theme::ACCENT)
+                    .bg(theme::accent())
                     .fg(Color::Black)
                     .add_modifier(Modifier::BOLD),
             ));
@@ -594,7 +570,7 @@ fn draw_rooms(frame: &mut Frame, app: &App, area: Rect) -> Rect {
         );
         let second = Line::from(vec![
             Span::styled("      ", Style::new().bg(bg)),
-            Span::styled(preview, Style::new().fg(theme::DIM).bg(bg)),
+            Span::styled(preview, Style::new().fg(theme::dim()).bg(bg)),
         ]);
         frame.render_widget(
             Paragraph::new(vec![Line::from(first), second]),
@@ -625,7 +601,7 @@ fn draw_rooms(frame: &mut Frame, app: &App, area: Rect) -> Rect {
         if hidden > 0 && area.width > 12 {
             let w = Line::raw(label.as_str()).width() as u16;
             frame.render_widget(
-                Paragraph::new(Span::styled(label, Style::new().fg(theme::DIM))),
+                Paragraph::new(Span::styled(label, Style::new().fg(theme::dim()))),
                 Rect::new(area.right().saturating_sub(w + 2), y, w, 1),
             );
         }
@@ -639,11 +615,13 @@ fn key_hints(pairs: &[(&str, &str)]) -> Vec<Span<'static>> {
     for (key, label) in pairs {
         spans.push(Span::styled(
             format!(" {key}"),
-            Style::new().fg(theme::ACCENT).add_modifier(Modifier::BOLD),
+            Style::new()
+                .fg(theme::accent())
+                .add_modifier(Modifier::BOLD),
         ));
         spans.push(Span::styled(
             format!(" {label}  "),
-            Style::new().fg(theme::DIM),
+            Style::new().fg(theme::dim()),
         ));
     }
     spans
@@ -675,7 +653,7 @@ fn draw_dialog(frame: &mut Frame, app: &App) {
             lines.push(Line::raw(""));
             lines.push(Line::styled(
                 "Entrée enregistrer · Échap annuler",
-                Style::new().fg(theme::DIM),
+                Style::new().fg(theme::dim()),
             ));
             (" Modifier le message ", lines)
         }
@@ -685,14 +663,14 @@ fn draw_dialog(frame: &mut Frame, app: &App) {
                 Line::raw("Glisse un fichier ici, ou tape son chemin."),
                 Line::styled(
                     "Laisse vide pour envoyer l'image du presse-papiers (capture).",
-                    Style::new().fg(theme::DIM),
+                    Style::new().fg(theme::dim()),
                 ),
                 Line::raw(""),
                 Line::raw(format!("{text}▏")),
                 Line::raw(""),
                 Line::styled(
                     "Entrée envoyer · Échap annuler",
-                    Style::new().fg(theme::DIM),
+                    Style::new().fg(theme::dim()),
                 ),
             ],
         ),
@@ -709,13 +687,13 @@ fn draw_dialog(frame: &mut Frame, app: &App) {
                     Line::raw(format!("Supprimer {who} pour tout le monde ?")),
                     Line::raw(""),
                     Line::from(vec![
-                        Span::styled("Motif (facultatif) : ", Style::new().fg(theme::DIM)),
+                        Span::styled("Motif (facultatif) : ", Style::new().fg(theme::dim())),
                         Span::raw(format!("{reason}▏")),
                     ]),
                     Line::raw(""),
                     Line::styled(
                         "Entrée supprimer · Échap annuler",
-                        Style::new().fg(theme::DIM),
+                        Style::new().fg(theme::dim()),
                     ),
                 ],
             )
@@ -736,8 +714,8 @@ fn draw_dialog(frame: &mut Frame, app: &App) {
     let block = Block::bordered()
         .border_type(BorderType::Rounded)
         .title(title)
-        .border_style(Style::new().fg(theme::ACCENT))
-        .style(Style::new().bg(theme::CARD_BG));
+        .border_style(Style::new().fg(theme::accent()))
+        .style(Style::new().bg(theme::card_bg()));
     let inner = block.inner(card);
     frame.render_widget(block, card);
     frame.render_widget(Paragraph::new(lines), inner);
@@ -751,17 +729,17 @@ fn draw_reactions(frame: &mut Frame, app: &App) {
     if !app.reacting {
         return;
     }
-    let mut spans = vec![Span::styled(" Réagir  ", Style::new().fg(theme::DIM))];
+    let mut spans = vec![Span::styled(" Réagir  ", Style::new().fg(theme::dim()))];
     for (i, key) in QUICK_REACTIONS.iter().enumerate() {
         spans.push(Span::styled(
             format!(" {} ", i + 1),
-            Style::new().fg(Color::Black).bg(theme::ACCENT),
+            Style::new().fg(Color::Black).bg(theme::accent()),
         ));
         spans.push(Span::raw(format!(" {key}   ")));
     }
     spans.push(Span::styled(
         "une 2e fois : retirer · Échap",
-        Style::new().fg(theme::DIM),
+        Style::new().fg(theme::dim()),
     ));
     let line = Line::from(spans);
     let width = (line.width() as u16 + 4).min(frame.area().width);
@@ -775,8 +753,8 @@ fn draw_reactions(frame: &mut Frame, app: &App) {
     frame.render_widget(ratatui::widgets::Clear, card);
     let block = Block::bordered()
         .border_type(BorderType::Rounded)
-        .border_style(Style::new().fg(theme::ACCENT))
-        .style(Style::new().bg(theme::CARD_BG));
+        .border_style(Style::new().fg(theme::accent()))
+        .style(Style::new().bg(theme::card_bg()));
     let inner = block.inner(card);
     frame.render_widget(block, card);
     frame.render_widget(Paragraph::new(line), inner);
@@ -800,8 +778,8 @@ fn draw_recovery(frame: &mut Frame, app: &App) {
     let block = Block::bordered()
         .border_type(BorderType::Rounded)
         .title(" 🔒 Vérifier cet appareil ")
-        .border_style(Style::new().fg(theme::ACCENT))
-        .style(Style::new().bg(theme::CARD_BG));
+        .border_style(Style::new().fg(theme::accent()))
+        .style(Style::new().bg(theme::card_bg()));
     let inner = block.inner(card);
     frame.render_widget(block, card);
     let dots = "•".repeat(key.chars().filter(|c| !c.is_whitespace()).count());
@@ -810,17 +788,17 @@ fn draw_recovery(frame: &mut Frame, app: &App) {
         Line::raw("ou tape ta phrase de récupération."),
         Line::raw(""),
         Line::from(vec![
-            Span::styled(" Clé : ", Style::new().fg(theme::DIM)),
+            Span::styled(" Clé : ", Style::new().fg(theme::dim())),
             Span::raw(format!("{dots}▏")),
         ]),
         Line::raw(""),
         Line::styled(
             "Entrée valider · Échap annuler · la clé n'est pas gardée",
-            Style::new().fg(theme::DIM),
+            Style::new().fg(theme::dim()),
         ),
         Line::styled(
             "Tab : vérifier plutôt par emoji avec une autre session (Element)",
-            Style::new().fg(theme::ACCENT),
+            Style::new().fg(theme::accent()),
         ),
     ];
     frame.render_widget(Paragraph::new(lines), inner);
@@ -832,7 +810,7 @@ fn draw_verify(frame: &mut Frame, app: &App) {
     let Some(verify) = app.engine.verify() else {
         return;
     };
-    let dim = Style::new().fg(theme::DIM);
+    let dim = Style::new().fg(theme::dim());
     let lines: Vec<Line> = match verify {
         Verify::Waiting => vec![
             Line::raw("Demande envoyée à tes autres sessions."),
@@ -868,7 +846,7 @@ fn draw_verify(frame: &mut Frame, app: &App) {
         Verify::Done => vec![
             Line::styled(
                 "✓ Appareil vérifié : les messages chiffrés vont se déchiffrer.",
-                Style::new().fg(theme::ACCENT),
+                Style::new().fg(theme::accent()),
             ),
             Line::raw(""),
             Line::styled("Une touche pour fermer", dim),
@@ -892,8 +870,8 @@ fn draw_verify(frame: &mut Frame, app: &App) {
     let block = Block::bordered()
         .border_type(BorderType::Rounded)
         .title(" 🔒 Vérification par emoji ")
-        .border_style(Style::new().fg(theme::ACCENT))
-        .style(Style::new().bg(theme::CARD_BG));
+        .border_style(Style::new().fg(theme::accent()))
+        .style(Style::new().bg(theme::card_bg()));
     let inner = block.inner(card);
     frame.render_widget(block, card);
     frame.render_widget(Paragraph::new(lines), inner);
@@ -902,7 +880,7 @@ fn draw_verify(frame: &mut Frame, app: &App) {
 fn draw_main(frame: &mut Frame, app: &mut App) {
     // Fond de toute la fenêtre, au lieu du noir du terminal.
     frame.render_widget(
-        Block::new().style(Style::new().bg(theme::APP_BG)),
+        Block::new().style(Style::new().bg(theme::app_bg())),
         frame.area(),
     );
     let [main, footer] =
@@ -922,7 +900,7 @@ fn draw_main(frame: &mut Frame, app: &mut App) {
         Rect::default()
     } else {
         // Colonne des conversations : défile pour garder le salon choisi visible.
-        let inner = panel(String::new(), false, theme::SIDEBAR_BG).inner(left);
+        let inner = panel(String::new(), false, theme::sidebar_bg()).inner(left);
         let visible = (usize::from(inner.height) + 1) / 3;
         let count = app.visible_rooms().len();
         let chosen = app.highlighted_room().unwrap_or(0);
@@ -942,7 +920,7 @@ fn draw_main(frame: &mut Frame, app: &mut App) {
     // la première synchronisation.
     let room_id = app.room_id().clone();
     let Some(room) = app.engine.room(&room_id) else {
-        let block = panel(String::new(), false, theme::TIMELINE_BG);
+        let block = panel(String::new(), false, theme::timeline_bg());
         let inner = block.inner(timeline_area);
         frame.render_widget(block, timeline_area);
         let text = if !app.engine.notice().is_empty() {
@@ -953,14 +931,14 @@ fn draw_main(frame: &mut Frame, app: &mut App) {
             "Chargement de tes salons…"
         };
         frame.render_widget(
-            Paragraph::new(Line::styled(text, Style::new().fg(theme::DIM)))
+            Paragraph::new(Line::styled(text, Style::new().fg(theme::dim())))
                 .alignment(ratatui::layout::Alignment::Center),
             Rect::new(inner.x, inner.y + inner.height / 2, inner.width, 1),
         );
         frame.render_widget(
             Paragraph::new(Line::styled(
                 format!(" {}", app.status),
-                Style::new().fg(theme::DIM),
+                Style::new().fg(theme::dim()),
             )),
             footer,
         );
@@ -972,7 +950,7 @@ fn draw_main(frame: &mut Frame, app: &mut App) {
     let block = panel(
         String::new(),
         app.focus == Focus::Timeline,
-        theme::TIMELINE_BG,
+        theme::timeline_bg(),
     );
     // Bandeau du salon (2 lignes) puis une ligne d'air, puis la conversation.
     let full = block.inner(timeline_area);
@@ -1037,7 +1015,7 @@ fn draw_main(frame: &mut Frame, app: &mut App) {
                     " ↑ {} plus haut · n ",
                     plural(threads_above, "fil actif", "fils actifs")
                 ),
-                Style::new().fg(theme::UNREAD),
+                Style::new().fg(theme::unread()),
             )
             .right_aligned(),
         );
@@ -1049,7 +1027,7 @@ fn draw_main(frame: &mut Frame, app: &mut App) {
                     " {} ↓ ",
                     plural(new_below, "nouveau message", "nouveaux messages")
                 ),
-                Style::new().fg(theme::UNREAD),
+                Style::new().fg(theme::unread()),
             )
             .right_aligned(),
         );
@@ -1091,36 +1069,36 @@ fn draw_main(frame: &mut Frame, app: &mut App) {
     let composing_room = app.composer.as_ref() == Some(&room_target);
     let draft = app.engine.draft(&room_target).to_owned();
     let composer_block = Block::bordered()
-        .style(Style::new().bg(theme::COMPOSER_BG))
+        .style(Style::new().bg(theme::composer_bg()))
         .border_type(BorderType::Rounded)
         .border_style(Style::new().fg(if composing_room {
-            theme::ACCENT
+            theme::accent()
         } else {
-            theme::BORDER
+            theme::border()
         }))
         .title(Span::styled(
             format!(" Écrire dans « {} » ", room.name),
-            Style::new().fg(theme::DIM),
+            Style::new().fg(theme::dim()),
         ));
     let composer_inner = composer_block.inner(composer_area);
     let composer_line = if composing_room {
         Line::from(vec![
             Span::raw(draft),
-            Span::styled("▏", Style::new().fg(theme::ACCENT)),
+            Span::styled("▏", Style::new().fg(theme::accent())),
         ])
     } else if !draft.is_empty() {
         Line::from(vec![
-            Span::styled("brouillon : ", Style::new().fg(theme::DRAFT)),
+            Span::styled("brouillon : ", Style::new().fg(theme::draft())),
             Span::raw(truncate(
                 &draft,
                 usize::from(composer_inner.width).saturating_sub(30),
             )),
-            Span::styled("  · i pour reprendre", Style::new().fg(theme::DIM)),
+            Span::styled("  · i pour reprendre", Style::new().fg(theme::dim())),
         ])
     } else {
         Line::styled(
             "i pour écrire un message · r pour répondre dans un fil",
-            Style::new().fg(theme::DIM),
+            Style::new().fg(theme::dim()),
         )
     };
     frame.render_widget(composer_block, composer_area);
@@ -1194,12 +1172,12 @@ fn draw_main(frame: &mut Frame, app: &mut App) {
     if !app.engine.notice().is_empty() {
         footer_spans.push(Span::styled(
             format!(" {}  ", app.engine.notice()),
-            Style::new().fg(theme::UNREAD),
+            Style::new().fg(theme::unread()),
         ));
     } else if app.engine.encryption() == engine::Encryption::Unverified {
         footer_spans.push(Span::styled(
             " 🔒 Appareil non vérifié · V : vérifier (clé ou emoji)  ",
-            Style::new().fg(theme::UNREAD),
+            Style::new().fg(theme::unread()),
         ));
     }
     if !app.status.is_empty() {

@@ -34,7 +34,7 @@ pub fn build(app: &App, room: &Room, ui: &RoomUi, width: usize) -> Timeline {
 
     t.push(
         LineKind::Separator(0),
-        separator("Aujourd'hui", band, theme::DIM),
+        separator("Aujourd'hui", band, theme::dim()),
     );
 
     for (i, message) in main.iter().enumerate() {
@@ -51,7 +51,7 @@ pub fn build(app: &App, room: &Room, ui: &RoomUi, width: usize) -> Timeline {
             }
             t.push(
                 LineKind::Separator(i + 1),
-                separator("nouveaux", band, theme::UNREAD),
+                separator("nouveaux", band, theme::unread()),
             );
         }
         let previous = i.checked_sub(1).map(|p| &main[p]);
@@ -63,9 +63,9 @@ pub fn build(app: &App, room: &Room, ui: &RoomUi, width: usize) -> Timeline {
             });
 
         let marker = if focused {
-            Span::styled("▌", Style::new().fg(theme::ACCENT))
+            Span::styled("▌", Style::new().fg(theme::accent()))
         } else if selected {
-            Span::styled("▌", Style::new().fg(theme::BORDER))
+            Span::styled("▌", Style::new().fg(theme::border()))
         } else {
             Span::raw(" ")
         };
@@ -88,14 +88,14 @@ pub fn build(app: &App, room: &Room, ui: &RoomUi, width: usize) -> Timeline {
         // (bleu si sélectionnée, jaune si nouvelle).
         let mine = &message.sender == app.engine.me();
         let bg = match (selected, mine) {
-            (true, _) => theme::CARD_BG_SEL,
-            (false, true) => theme::OWN_CARD_BG,
-            (false, false) => theme::CARD_BG,
+            (true, _) => theme::card_bg_sel(),
+            (false, true) => theme::own_card_bg(),
+            (false, false) => theme::card_bg(),
         };
         let edge = if focused {
-            theme::ACCENT
+            theme::accent()
         } else if is_new {
-            theme::UNREAD
+            theme::unread()
         } else {
             // Couleur de l'auteur, la même que son avatar.
             color_of(&message.sender)
@@ -130,11 +130,11 @@ pub fn build(app: &App, room: &Room, ui: &RoomUi, width: usize) -> Timeline {
         }
         let body_style = if message.redacted {
             Style::new()
-                .fg(theme::DIM)
+                .fg(theme::dim())
                 .bg(bg)
                 .add_modifier(Modifier::ITALIC)
         } else {
-            Style::new().fg(theme::TEXT).bg(bg)
+            Style::new().fg(theme::text()).bg(bg)
         };
         if !message.body.is_empty() || message.attachment.is_none() {
             for line in body_lines(&message.body, message.redacted, text_max) {
@@ -153,7 +153,7 @@ pub fn build(app: &App, room: &Room, ui: &RoomUi, width: usize) -> Timeline {
                 LineKind::Body(i),
                 row(vec![Span::styled(
                     truncate(&attachment_label(a), text_max),
-                    Style::new().fg(theme::ACCENT).bg(bg),
+                    Style::new().fg(theme::accent()).bg(bg),
                 )]),
             );
         }
@@ -202,13 +202,13 @@ fn styled(pieces: Vec<format::Piece>, base: Style) -> Vec<Span<'static>> {
                 style = style.add_modifier(Modifier::CROSSED_OUT);
             }
             if kind.code || kind.block {
-                style = style.fg(theme::CODE).bg(theme::CODE_BG);
+                style = style.fg(theme::code()).bg(theme::code_bg());
             }
             if kind.link {
-                style = style.fg(theme::ACCENT).add_modifier(Modifier::UNDERLINED);
+                style = style.fg(theme::accent()).add_modifier(Modifier::UNDERLINED);
             }
             if kind.quote {
-                style = style.fg(theme::DIM).add_modifier(Modifier::ITALIC);
+                style = style.fg(theme::dim()).add_modifier(Modifier::ITALIC);
             }
             Span::styled(text, style)
         })
@@ -235,9 +235,9 @@ fn reaction_spans(
         }
         used += w;
         let style = if mine {
-            Style::new().fg(theme::TEXT).bg(theme::ACCENT_SOFT)
+            Style::new().fg(theme::text()).bg(theme::accent_soft())
         } else {
-            Style::new().fg(theme::TEXT).bg(theme::CHIP_BG)
+            Style::new().fg(theme::text()).bg(theme::chip_bg())
         };
         spans.push(Span::styled(label, style));
         spans.push(Span::styled(" ", Style::new().bg(bg)));
@@ -264,7 +264,7 @@ fn header(
         spans.push(Span::styled(
             "  @ te mentionne",
             Style::new()
-                .fg(theme::MENTION)
+                .fg(theme::mention())
                 .bg(bg)
                 .add_modifier(Modifier::BOLD),
         ));
@@ -272,7 +272,7 @@ fn header(
     if is_new {
         spans.push(Span::styled(
             "  ● nouveau",
-            Style::new().fg(theme::UNREAD).bg(bg),
+            Style::new().fg(theme::unread()).bg(bg),
         ));
     }
     let time = if message.edited {
@@ -283,7 +283,7 @@ fn header(
     let used = Line::from(spans.clone()).width();
     let pad = width.saturating_sub(used + time.chars().count()).max(1);
     spans.push(Span::styled(" ".repeat(pad), Style::new().bg(bg)));
-    spans.push(Span::styled(time, Style::new().fg(theme::DIM).bg(bg)));
+    spans.push(Span::styled(time, Style::new().fg(theme::dim()).bg(bg)));
     spans
 }
 
@@ -309,9 +309,9 @@ fn thread_section(
     let unread = room.unread_in_thread(&message.id);
     let expanded = ui.expanded.contains(&message.id) || composing;
     let rail_color = if unread > 0 {
-        theme::UNREAD
+        theme::unread()
     } else {
-        theme::ACCENT
+        theme::accent()
     };
     let rail = || {
         vec![
@@ -324,16 +324,23 @@ fn thread_section(
     let mut chip = rail();
     chip.push(Span::styled(
         format!("💬 {}", plural(replies.len(), "réponse", "réponses")),
-        Style::new().fg(theme::ACCENT).add_modifier(Modifier::BOLD),
+        Style::new()
+            .fg(theme::accent())
+            .add_modifier(Modifier::BOLD),
     ));
     if unread > 0 {
         chip.push(Span::styled(
             format!(" · {}", plural(unread, "nouvelle", "nouvelles")),
-            Style::new().fg(theme::UNREAD).add_modifier(Modifier::BOLD),
+            Style::new()
+                .fg(theme::unread())
+                .add_modifier(Modifier::BOLD),
         ));
     }
     if !draft.is_empty() && !composing {
-        chip.push(Span::styled(" · brouillon", Style::new().fg(theme::DRAFT)));
+        chip.push(Span::styled(
+            " · brouillon",
+            Style::new().fg(theme::draft()),
+        ));
     }
     let mut participants: Vec<&engine::UserId> = Vec::new();
     for reply in replies.iter().rev() {
@@ -356,7 +363,7 @@ fn thread_section(
         };
         chip.push(Span::styled(
             format!(" {hint}"),
-            Style::new().fg(theme::DIM),
+            Style::new().fg(theme::dim()),
         ));
     }
     t.push(LineKind::Summary(i), Line::from(chip));
@@ -369,7 +376,7 @@ fn thread_section(
                 width.saturating_sub(RAIL_X + 3),
             );
             let mut line = rail();
-            line.push(Span::styled(preview, Style::new().fg(theme::DIM)));
+            line.push(Span::styled(preview, Style::new().fg(theme::dim())));
             t.push(LineKind::Preview(i), Line::from(line));
         }
         t.block_end.push(t.lines.len() - 1);
@@ -382,9 +389,9 @@ fn thread_section(
     for (r, reply) in replies.iter().enumerate() {
         // Réponse choisie : même fond que la carte sélectionnée.
         let bg = if chosen == Some(r) {
-            theme::CARD_BG_SEL
+            theme::card_bg_sel()
         } else {
-            theme::THREAD_BG
+            theme::thread_bg()
         };
         let fill = Style::new().bg(bg);
         let first_line = t.lines.len();
@@ -407,19 +414,19 @@ fn thread_section(
         ));
         head.push(Span::styled(
             format!("  {}", reply.time_label()),
-            Style::new().fg(theme::DIM).bg(bg),
+            Style::new().fg(theme::dim()).bg(bg),
         ));
         if reply.edited {
             head.push(Span::styled(
                 "  modifié",
-                Style::new().fg(theme::DIM).bg(bg),
+                Style::new().fg(theme::dim()).bg(bg),
             ));
         }
         if reply.mention {
             head.push(Span::styled(
                 "  @ te mentionne",
                 Style::new()
-                    .fg(theme::MENTION)
+                    .fg(theme::mention())
                     .bg(bg)
                     .add_modifier(Modifier::BOLD),
             ));
@@ -427,12 +434,12 @@ fn thread_section(
         if new {
             head.push(Span::styled(
                 "  ● nouveau",
-                Style::new().fg(theme::UNREAD).bg(bg),
+                Style::new().fg(theme::unread()).bg(bg),
             ));
         }
         t.push(LineKind::Reply(i, r), fill_line(head, width, fill));
         let reply_style = if reply.redacted {
-            fill.fg(theme::DIM).add_modifier(Modifier::ITALIC)
+            fill.fg(theme::dim()).add_modifier(Modifier::ITALIC)
         } else {
             fill
         };
@@ -456,7 +463,7 @@ fn thread_section(
             let mut line = rail();
             line.push(Span::styled(
                 format!("   {}", truncate(&attachment_label(a), text_max)),
-                fill.fg(theme::ACCENT),
+                fill.fg(theme::accent()),
             ));
             t.push(LineKind::ReplyBody(i, r), fill_line(line, width, fill));
         }
@@ -472,7 +479,7 @@ fn thread_section(
 
     if composing {
         let inner = width.saturating_sub(RAIL_X + 2 + 4 + 1).max(10);
-        let accent = Style::new().fg(theme::ACCENT);
+        let accent = Style::new().fg(theme::accent());
         let title = " Répondre dans le fil ";
         let mut top = rail();
         top.push(Span::styled(

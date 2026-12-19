@@ -188,20 +188,20 @@ impl Wizard {
     fn draw(&self, f: &mut Frame) {
         let area = f.area();
         f.render_widget(Clear, area);
-        f.render_widget(Block::new().style(Style::new().bg(theme::APP_BG)), area);
+        f.render_widget(Block::new().style(Style::new().bg(theme::app_bg())), area);
         let w = area.width.saturating_sub(4).min(76);
         let h = area.height.saturating_sub(2).min(20);
         let card = Rect::new((area.width - w) / 2, (area.height - h) / 2, w, h);
         let block = Block::bordered()
             .border_type(BorderType::Rounded)
-            .border_style(Style::new().fg(theme::ACCENT))
-            .style(Style::new().bg(theme::CARD_BG))
+            .border_style(Style::new().fg(theme::accent()))
+            .style(Style::new().bg(theme::card_bg()))
             .title(Line::from(vec![
                 Span::styled(
                     " maTrUIx ",
                     Style::new().fg(OK).add_modifier(Modifier::BOLD),
                 ),
-                Span::styled("· première connexion ", Style::new().fg(theme::TEXT)),
+                Span::styled("· première connexion ", Style::new().fg(theme::text())),
             ]));
         let inner = block.inner(card).inner(ratatui::layout::Margin::new(2, 1));
         f.render_widget(block, card);
@@ -221,7 +221,7 @@ impl Wizard {
                 if self.step == Step::Checking {
                     lines.push(Line::styled(
                         "Recherche du serveur et de sa connexion MAS…",
-                        Style::new().fg(theme::UNREAD),
+                        Style::new().fg(theme::unread()),
                     ));
                 }
             }
@@ -296,7 +296,7 @@ impl Wizard {
                 };
                 f.render_widget(
                     Paragraph::new(format!(" {shown}"))
-                        .style(Style::new().bg(theme::COMPOSER_BG).fg(theme::TEXT)),
+                        .style(Style::new().bg(theme::composer_bg()).fg(theme::text())),
                     input,
                 );
                 if self.step != Step::Checking {
@@ -320,11 +320,11 @@ impl Wizard {
         for (k, label) in hints {
             spans.push(Span::styled(
                 format!("{k} "),
-                Style::new().fg(theme::ACCENT),
+                Style::new().fg(theme::accent()),
             ));
             spans.push(Span::styled(
                 format!("{label}   "),
-                Style::new().fg(theme::DIM),
+                Style::new().fg(theme::dim()),
             ));
         }
         f.render_widget(
@@ -348,14 +348,16 @@ impl Wizard {
             } else if i == current {
                 (
                     "●",
-                    Style::new().fg(theme::ACCENT).add_modifier(Modifier::BOLD),
+                    Style::new()
+                        .fg(theme::accent())
+                        .add_modifier(Modifier::BOLD),
                 )
             } else {
-                ("○", Style::new().fg(theme::DIM))
+                ("○", Style::new().fg(theme::dim()))
             };
             spans.push(Span::styled(format!("{mark} {name}"), style));
             if i + 1 < names.len() {
-                spans.push(Span::styled("  ─  ", Style::new().fg(theme::BORDER)));
+                spans.push(Span::styled("  ─  ", Style::new().fg(theme::border())));
             }
         }
         Line::from(spans)
@@ -365,12 +367,12 @@ impl Wizard {
 fn text(s: &str) -> Line<'static> {
     Line::styled(
         s.to_owned(),
-        Style::new().fg(theme::TEXT).add_modifier(Modifier::BOLD),
+        Style::new().fg(theme::text()).add_modifier(Modifier::BOLD),
     )
 }
 
 fn dim(s: &str) -> Line<'static> {
-    Line::styled(s.to_owned(), Style::new().fg(theme::DIM))
+    Line::styled(s.to_owned(), Style::new().fg(theme::dim()))
 }
 
 fn check(ok: bool, label: &str, value: &str) -> Line<'static> {
@@ -379,15 +381,15 @@ fn check(ok: bool, label: &str, value: &str) -> Line<'static> {
             if ok { "✓ " } else { "✗ " },
             Style::new().fg(if ok { OK } else { BAD }),
         ),
-        Span::styled(format!("{label} : "), Style::new().fg(theme::TEXT)),
-        Span::styled(value.to_owned(), Style::new().fg(theme::DIM)),
+        Span::styled(format!("{label} : "), Style::new().fg(theme::text())),
+        Span::styled(value.to_owned(), Style::new().fg(theme::dim())),
     ])
 }
 
 fn pair(label: &str, value: &str) -> Line<'static> {
     Line::from(vec![
-        Span::styled(format!("{label:<15}"), Style::new().fg(theme::DIM)),
-        Span::styled(value.to_owned(), Style::new().fg(theme::TEXT)),
+        Span::styled(format!("{label:<15}"), Style::new().fg(theme::dim())),
+        Span::styled(value.to_owned(), Style::new().fg(theme::text())),
     ])
 }
 
@@ -469,20 +471,20 @@ pub fn login(
 fn draw_login(f: &mut Frame, config: &Config, state: &LoginState) {
     let area = f.area();
     f.render_widget(Clear, area);
-    f.render_widget(Block::new().style(Style::new().bg(theme::APP_BG)), area);
+    f.render_widget(Block::new().style(Style::new().bg(theme::app_bg())), area);
     let w = area.width.saturating_sub(4).min(76);
     let h = area.height.saturating_sub(2).min(16);
     let card = Rect::new((area.width - w) / 2, (area.height - h) / 2, w, h);
     let block = Block::bordered()
         .border_type(BorderType::Rounded)
-        .border_style(Style::new().fg(theme::ACCENT))
-        .style(Style::new().bg(theme::CARD_BG))
+        .border_style(Style::new().fg(theme::accent()))
+        .style(Style::new().bg(theme::card_bg()))
         .title(Line::from(vec![
             Span::styled(
                 " maTrUIx ",
                 Style::new().fg(OK).add_modifier(Modifier::BOLD),
             ),
-            Span::styled("· connexion ", Style::new().fg(theme::TEXT)),
+            Span::styled("· connexion ", Style::new().fg(theme::text())),
         ]));
     let inner = block.inner(card).inner(ratatui::layout::Margin::new(2, 1));
     f.render_widget(block, card);
@@ -499,7 +501,7 @@ fn draw_login(f: &mut Frame, config: &Config, state: &LoginState) {
         LoginState::Waiting => {
             lines.push(Line::styled(
                 "Page de connexion ouverte dans le navigateur : termine la connexion là-bas…",
-                Style::new().fg(theme::UNREAD),
+                Style::new().fg(theme::unread()),
             ));
         }
         LoginState::Failed(e) => {
@@ -522,11 +524,11 @@ fn draw_login(f: &mut Frame, config: &Config, state: &LoginState) {
     for (k, label) in hints {
         spans.push(Span::styled(
             format!("{k} "),
-            Style::new().fg(theme::ACCENT),
+            Style::new().fg(theme::accent()),
         ));
         spans.push(Span::styled(
             format!("{label}   "),
-            Style::new().fg(theme::DIM),
+            Style::new().fg(theme::dim()),
         ));
     }
     f.render_widget(

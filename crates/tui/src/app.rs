@@ -383,6 +383,20 @@ impl App {
 
     /// Passe d'un ordre à l'autre ; le salon choisi reste choisi. Gardé dans
     /// le fichier de configuration s'il existe.
+    /// `T` : palette de couleurs suivante, gardée dans la configuration.
+    pub fn next_theme(&mut self) {
+        let palette = crate::theme::next();
+        self.status = format!("Thème : {} (T pour le suivant)", palette.name);
+        if let Some(path) = &self.config_path
+            && let Ok(Some(mut config)) = config::load(path)
+        {
+            config.display.theme = palette.id.to_owned();
+            if config::save(path, &config).is_err() {
+                self.status.push_str(" (préférence non enregistrée)");
+            }
+        }
+    }
+
     pub fn toggle_room_order(&mut self) {
         self.room_order = match self.room_order {
             config::RoomOrder::Activity => config::RoomOrder::Alphabetical,
