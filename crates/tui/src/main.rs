@@ -17,7 +17,11 @@ use ratatui::crossterm::event::{
     self, DisableMouseCapture, EnableMouseCapture, Event, KeyCode, KeyEvent, KeyEventKind,
     KeyModifiers, MouseButton, MouseEventKind,
 };
+use ratatui::crossterm::event::{
+    KeyboardEnhancementFlags, PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
+};
 use ratatui::crossterm::execute;
+use ratatui::crossterm::terminal::supports_keyboard_enhancement;
 use ratatui_image::picker::Picker;
 
 use app::{App, Backend, Focus};
@@ -82,6 +86,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     });
     execute!(stdout(), EnableMouseCapture)?;
+    // Protocole clavier de kitty (géré par Rex) : distingue Ctrl+O de Ctrl+Maj+O.
+    let enhanced = matches!(supports_keyboard_enhancement(), Ok(true));
+    if enhanced {
+        let _ = execute!(
+            stdout(),
+            PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES)
+        );
+    }
     // Titre de l'onglet (sauvegardé puis restauré) et couleur de fond par défaut
     // du terminal, pour que la marge de la fenêtre Rex prenne la couleur de l'appli.
     // Commande qui relance cette fenêtre sur la même cible après un redémarrage de Rex.
@@ -132,6 +144,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ));
     }
     restore_window_look();
+    if enhanced {
+        let _ = execute!(stdout(), PopKeyboardEnhancementFlags);
+    }
     let _ = execute!(stdout(), DisableMouseCapture);
     ratatui::restore();
     result.map_err(Into::into)
@@ -247,7 +262,10 @@ fn handle_key(app: &mut App, key: KeyEvent) {
             KeyCode::Backspace => app.composer_edit(|text| {
                 text.pop();
             }),
-            KeyCode::Char(c) => app.composer_edit(|text| text.push(c)),
+            // Les touches avec Ctrl ne s'écrivent pas dans le message.
+            KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
+                app.composer_edit(|text| text.push(c));
+            }
             _ => {}
         }
         return;
@@ -258,8 +276,15 @@ fn handle_key(app: &mut App, key: KeyEvent) {
         KeyCode::F(5) => app.demo_late_reply(),
         KeyCode::F(6) => app.demo_new_message(),
         KeyCode::Char('m') if app.pinned.is_some() => app.back_to_main(),
-        KeyCode::Char('o') => app.open_in_rex(false),
-        KeyCode::Char('O') => app.open_in_rex(true),
+        // o / O : salon / fil dans un onglet Rex, en y basculant ;
+        // Ctrl+O / Ctrl+Maj+O : même chose, sans quitter la fenêtre actuelle.
+        KeyCode::Char('o' | 'O') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+            let thread =
+                key.modifiers.contains(KeyModifiers::SHIFT) || key.code == KeyCode::Char('O');
+            app.open_in_rex(thread, false);
+        }
+        KeyCode::Char('o') => app.open_in_rex(false, true),
+        KeyCode::Char('O') => app.open_in_rex(true, true),
         _ => match app.focus {
             Focus::Rooms => match key.code {
                 KeyCode::Up => app.move_room(-1),

@@ -656,6 +656,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
             ("r", "répondre"),
             ("m", "fenêtre principale"),
             ("o", "salon en onglet"),
+            ("ctrl+o", "sans basculer"),
             ("F5", "démo"),
             ("q", "fermer"),
         ]
@@ -667,6 +668,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
             ("i", "écrire"),
             ("n", "fil non lu"),
             ("O", "fil en onglet"),
+            ("ctrl", "sans basculer"),
             ("m", "fenêtre principale"),
             ("q", "fermer"),
         ]
@@ -676,6 +678,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
                 ("↑↓", "salon"),
                 ("Entrée", "ouvrir"),
                 ("o", "onglet Rex"),
+                ("ctrl+o", "sans basculer"),
                 ("q", "quitter"),
                 ("F5 F6", "démo"),
             ],
@@ -687,6 +690,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
                 ("n", "fil non lu"),
                 ("b", "retour"),
                 ("o O", "onglet Rex"),
+                ("ctrl", "sans basculer"),
                 ("Tab", "salons"),
                 ("F5 F6", "démo"),
             ],

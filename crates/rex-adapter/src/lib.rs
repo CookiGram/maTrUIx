@@ -33,6 +33,8 @@ pub fn target_from_label(label: &str) -> Option<Target> {
 pub enum Opened {
     Created,
     Focused,
+    /// Déjà ouvert, laissé en arrière-plan (ouverture sans bascule).
+    AlreadyOpen,
 }
 
 #[derive(Debug)]
@@ -113,14 +115,24 @@ pub fn open_main(main_block: Option<&str>, command: &[String]) -> Result<Opened,
     Ok(Opened::Created)
 }
 
-pub fn open(target: &Target, command: &[String]) -> Result<Opened, RexError> {
+/// Ouvre la cible dans son onglet Rex, ou retrouve l'onglet existant. Avec
+/// `switch`, l'onglet passe au premier plan ; sinon, on reste où l'on est.
+pub fn open(target: &Target, command: &[String], switch: bool) -> Result<Opened, RexError> {
     let label = window_label(target);
     let labels = window_labels(&run(&["window", "ls", "--json"])?)?;
     if labels.iter().any(|l| l == &label) {
+        if !switch {
+            return Ok(Opened::AlreadyOpen);
+        }
         run(&["focus", &label])?;
         return Ok(Opened::Focused);
     }
-    let mut args: Vec<&str> = vec!["window", "new", &label, "--"];
+    let focus = if switch {
+        "--focus=true"
+    } else {
+        "--focus=false"
+    };
+    let mut args: Vec<&str> = vec!["window", "new", &label, focus, "--"];
     args.extend(command.iter().map(String::as_str));
     run(&args)?;
     Ok(Opened::Created)

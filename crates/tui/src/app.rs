@@ -258,7 +258,7 @@ impl App {
         };
         let block = std::fs::read_to_string(link::main_block_file()).ok();
         self.status = match rex_adapter::open_main(block.as_deref().map(str::trim), &command) {
-            Ok(rex_adapter::Opened::Focused) => String::new(),
+            Ok(rex_adapter::Opened::Focused | rex_adapter::Opened::AlreadyOpen) => String::new(),
             Ok(rex_adapter::Opened::Created) => "Fenêtre principale ouverte.".into(),
             Err(e) => format!("Rex : {e}"),
         };
@@ -525,7 +525,7 @@ impl App {
     }
 
     /// Ouvre le salon, ou le fil du message sélectionné, dans un onglet Rex.
-    pub fn open_in_rex(&mut self, thread: bool) {
+    pub fn open_in_rex(&mut self, thread: bool, switch: bool) {
         let target = match (thread, self.selected_id()) {
             (true, Some(root)) => Target::Thread(self.room_id().clone(), root),
             _ => Target::Room(self.room_id().clone()),
@@ -541,11 +541,15 @@ impl App {
                 return;
             }
         };
-        self.status = match rex_adapter::open(&target, &command) {
-            Ok(rex_adapter::Opened::Created) => format!("Onglet Rex créé : {target}"),
+        self.status = match rex_adapter::open(&target, &command, switch) {
+            Ok(rex_adapter::Opened::Created) if switch => format!("Onglet Rex créé : {target}"),
+            Ok(rex_adapter::Opened::Created) => {
+                format!("Onglet Rex créé en arrière-plan : {target}")
+            }
             Ok(rex_adapter::Opened::Focused) => {
                 format!("Onglet Rex déjà ouvert, sélectionné : {target}")
             }
+            Ok(rex_adapter::Opened::AlreadyOpen) => format!("Onglet Rex déjà ouvert : {target}"),
             Err(e) => format!("Rex : {e}"),
         };
     }
