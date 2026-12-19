@@ -660,6 +660,7 @@ const HELP: &[(&str, &[(&str, &str)])] = &[
             ("Entrée Espace  za", "déplier ou replier le fil"),
             ("zo zc", "déplier / replier"),
             ("r", "répondre dans le fil"),
+            ("R", "répondre en citant (hors fil)"),
             ("O  Ctrl+O", "fil dans un onglet Rex (sans basculer)"),
         ],
     ),
@@ -1178,7 +1179,19 @@ fn draw_main(frame: &mut Frame, app: &mut App) {
             theme::border()
         }))
         .title(Span::styled(
-            format!(" Écrire dans « {} » ", room.name),
+            match app
+                .quoting
+                .as_ref()
+                .filter(|_| composing_room)
+                .and_then(|id| room.find(id))
+            {
+                Some(quoted) => format!(
+                    " Répondre à {} : « {} » ",
+                    app.engine.display_name(&quoted.sender),
+                    truncate(&crate::format::plain(&quoted.body), 40)
+                ),
+                None => format!(" Écrire dans « {} » ", room.name),
+            },
             Style::new().fg(theme::dim()),
         ));
     let composer_inner = composer_block.inner(composer_area);
@@ -1647,6 +1660,7 @@ mod tests_rooms {
             redacted: false,
             mention: false,
             reactions: Vec::new(),
+            reply_to: None,
             attachment: None,
         };
         app.move_selection(1000);
@@ -1699,6 +1713,32 @@ mod tests_rooms {
             .map(|c| c.symbol())
             .collect();
         assert!(screen.contains("Raccourcis") && screen.contains("gg G"));
+    }
+
+    #[test]
+    fn repondre_en_citant() {
+        let mut app = app();
+        app.move_selection(-1000);
+        let (quoted, _) = app.selected_target().unwrap();
+        app.start_quote();
+        assert_eq!(app.quoting, Some(quoted.clone()));
+        app.composer_edit(|t| t.push_str("Bien reçu"));
+        app.composer_send();
+        assert_eq!(app.quoting, None);
+        let room = app.engine.room(app.room_id()).unwrap();
+        let sent = room.main().last().unwrap();
+        assert_eq!(sent.reply_to, Some(quoted));
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(120, 50)).unwrap();
+        terminal.draw(|f| super::draw(f, &mut app)).unwrap();
+        let screen: String = terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|c| c.symbol())
+            .collect();
+        assert!(screen.contains("↪"));
     }
 
     #[test]

@@ -16,6 +16,7 @@ Client [Matrix](https://matrix.org) pour le terminal [Rex](https://terminaltrove
 - **Messages** : modifications, réactions et suppressions affichées ; messages chiffrés lisibles après vérification de l’appareil par la clé de récupération d’Element.
 - **Thèmes de couleurs** : six palettes au choix (`T`), dont Catppuccin, Tokyo Night, Nord, Gruvbox et Dracula (couleurs reprises de leurs palettes publiées, sous licence MIT).
 - **Historique** : remonter en haut de la conversation charge les messages plus anciens ; séparateurs de jours (« Hier », « Lundi 14 décembre »).
+- **Réponses citées** : la citation (« ↪ Alice : … ») s’affiche au-dessus de la réponse ; `R` répond en citant.
 - **Mise en forme** : gras, italique, `code`, blocs de code, citations, listes et liens, à l’affichage comme à l’envoi (Markdown, comme dans Element).
 - **Pièces jointes** : images affichées dans la conversation (aperçu), fichiers, envoi d’un fichier ou d’une capture copiée.
 - **Modération du salon** : supprimer le message d’un autre quand mon niveau de pouvoir le permet (motif facultatif, journal local sans contenu).
@@ -61,6 +62,7 @@ Au premier lancement, l’assistant demande le nom de ton serveur, puis ouvre la
 | `Entrée` | ouvrir la conversation ; déplier ou replier un fil |
 | `i` | écrire dans la conversation |
 | `r` | répondre dans le fil du message choisi |
+| `R` | répondre en citant le message choisi (hors fil, comme dans Element) |
 | `+` | réagir au message choisi (1 à 8 : 👍 ❤️ 😂 😮 😢 🎉 ✅ 👀 ; une 2e fois retire) |
 | `e` | modifier mon message choisi |
 | `a` | joindre un fichier (glissé ou chemin tapé ; vide : image du presse-papiers) |

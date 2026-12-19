@@ -565,6 +565,7 @@ fn handle_key(app: &mut App, key: KeyEvent) {
                 KeyCode::PageDown => app.scroll_by(10),
                 KeyCode::Enter | KeyCode::Char(' ') => app.toggle_thread(),
                 KeyCode::Char('r') => app.start_reply(),
+                KeyCode::Char('R') => app.start_quote(),
                 KeyCode::Char('+') => app.start_react(),
                 KeyCode::Char('a') => app.start_attach(),
                 KeyCode::Char('d') => app.download_selected(),

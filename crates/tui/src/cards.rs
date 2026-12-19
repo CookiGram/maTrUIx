@@ -181,6 +181,18 @@ pub fn build(app: &App, room: &Room, ui: &RoomUi, width: usize) -> Timeline {
         } else {
             Style::new().fg(theme::text()).bg(bg)
         };
+        if let Some(quoted) = &message.reply_to {
+            t.push(
+                LineKind::Body(i),
+                row(vec![Span::styled(
+                    truncate(&quote_line(app, room, quoted), inner),
+                    Style::new()
+                        .fg(theme::dim())
+                        .bg(bg)
+                        .add_modifier(Modifier::ITALIC),
+                )]),
+            );
+        }
         if !message.body.is_empty() || message.attachment.is_none() {
             for line in body_lines(&message.body, message.redacted, inner) {
                 t.push(LineKind::Body(i), row(styled(line, body_style)));
@@ -228,6 +240,20 @@ pub fn build(app: &App, room: &Room, ui: &RoomUi, width: usize) -> Timeline {
         thread_section(app, room, ui, &mut t, i, message, selected, thread_width);
     }
     t
+}
+
+/// « ↪ Alice : début du message cité ».
+fn quote_line(app: &App, room: &Room, quoted: &engine::EventId) -> String {
+    match room.find(quoted) {
+        Some(m) => {
+            let text = match (&m.attachment, m.body.is_empty()) {
+                (Some(a), true) => format!("📎 {}", a.name),
+                _ => format::plain(&m.body),
+            };
+            format!("↪ {} : {text}", app.engine.display_name(&m.sender))
+        }
+        None => "↪ réponse à un message plus ancien".into(),
+    }
 }
 
 /// Largeur du contenu d'une bulle : la plus longue de ses lignes, dans la

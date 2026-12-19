@@ -45,6 +45,9 @@ pub struct Message {
     /// Pièce jointe (image, fichier…).
     #[serde(default)]
     pub attachment: Option<Attachment>,
+    /// Réponse citée (hors fil) : le message auquel celui-ci répond.
+    #[serde(default)]
+    pub reply_to: Option<EventId>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -331,6 +334,12 @@ pub enum Command {
         target: EventId,
         body: String,
     },
+    /// Répondre à un message en le citant (hors fil), dans le salon.
+    SendReply {
+        room: RoomId,
+        body: String,
+        reply_to: EventId,
+    },
     /// Charger des messages plus anciens (en remontant dans la conversation).
     LoadOlder {
         room: RoomId,
@@ -480,6 +489,20 @@ impl Engine {
             }
             Command::SendFile { target, path } => self.send_file(target, path).map(|_| ()),
             Command::Download { .. } => Ok(()),
+            Command::SendReply {
+                room,
+                body,
+                reply_to,
+            } => {
+                let target = Target::Room(room.clone());
+                let id = self.send(&target, body)?;
+                if let Ok(room) = self.room_mut(room)
+                    && let Some(m) = room.find_mut(&id)
+                {
+                    m.reply_to = Some(reply_to.clone());
+                }
+                Ok(())
+            }
             // La maquette n'a pas d'historique plus ancien.
             Command::LoadOlder { room } => {
                 if room.0.ends_with(":fictif")
@@ -650,6 +673,7 @@ impl Engine {
             redacted: false,
             mention: false,
             reactions: Vec::new(),
+            reply_to: None,
             attachment: None,
         };
         self.activity_seq += 1;
@@ -1223,6 +1247,7 @@ mod tests {
             redacted: false,
             mention: false,
             reactions: Vec::new(),
+            reply_to: None,
             attachment: None,
         };
         let bob = UserId("@bob:test".into());
@@ -1293,6 +1318,7 @@ mod tests {
             redacted: false,
             mention: true,
             reactions: Vec::new(),
+            reply_to: None,
             attachment: None,
         };
         e.receive_event(&room, m.clone(), None).unwrap();
@@ -1361,6 +1387,7 @@ mod tests {
             redacted: false,
             mention: false,
             reactions: Vec::new(),
+            reply_to: None,
             attachment: Some(Attachment::local("/nulle/part/plan.pdf")),
         };
         server.attachment.as_mut().unwrap().source = "{}".into();

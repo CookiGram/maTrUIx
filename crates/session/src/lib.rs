@@ -39,6 +39,7 @@ use matrix_sdk::ruma::events::key::verification::request::ToDeviceKeyVerificatio
 use matrix_sdk::ruma::events::reaction::ReactionEventContent;
 use matrix_sdk::ruma::events::receipt::{ReceiptThread, ReceiptType};
 use matrix_sdk::ruma::events::relation::Annotation;
+use matrix_sdk::ruma::events::relation::Reply as ReplyRelation;
 use matrix_sdk::ruma::events::relation::Thread;
 use matrix_sdk::ruma::events::room::MediaSource;
 use matrix_sdk::ruma::events::room::encrypted::Relation as EncryptedRelation;
@@ -338,6 +339,21 @@ async fn run(
                     reason,
                 } => delete_message(&sender, &room, &target, &author, &reason, &recovering).await,
                 Command::VerifyStart => start_verification(&sender, &recovering).await,
+                Command::SendReply {
+                    room,
+                    body,
+                    reply_to,
+                } => {
+                    if let (Some(joined), Ok(id)) = (
+                        joined(&sender, &room),
+                        OwnedEventId::try_from(reply_to.0.as_str()),
+                    ) {
+                        let mut content = RoomMessageEventContent::text_markdown(&body);
+                        content.relates_to =
+                            Some(Relation::Reply(ReplyRelation::with_event_id(id)));
+                        let _ = joined.send(content).await;
+                    }
+                }
                 Command::LoadOlder { room } => {
                     let (client, apply) = (sender.clone(), Arc::clone(&recovering));
                     tokio::spawn(async move { load_older(&client, &room, &apply).await });
@@ -1327,6 +1343,7 @@ fn decode(event: &TimelineEvent, me: &Me) -> Option<Decoded> {
     let minute = local_minute(stamp);
     let mut mention = false;
     let mut attachment = None;
+    let mut reply_to = None;
     let (body, root) = match any {
         AnySyncTimelineEvent::MessageLike(AnySyncMessageLikeEvent::RoomMessage(
             SyncMessageLikeEvent::Original(e),
@@ -1339,9 +1356,16 @@ fn decode(event: &TimelineEvent, me: &Me) -> Option<Decoded> {
                     });
                 }
                 Some(Relation::Thread(t)) => Some(EventId(t.event_id.to_string())),
+                Some(Relation::Reply(r)) => {
+                    reply_to = Some(EventId(r.in_reply_to.event_id.to_string()));
+                    None
+                }
                 _ => None,
             };
             let mut body = e.content.body().to_owned();
+            if reply_to.is_some() {
+                body = strip_reply_fallback(&body);
+            }
             if let Some((found, caption)) = attachment_of(&e.content.msgtype) {
                 body = caption.unwrap_or_default();
                 attachment = Some(found);
@@ -1406,10 +1430,22 @@ fn decode(event: &TimelineEvent, me: &Me) -> Option<Decoded> {
             redacted,
             mention,
             reactions: Vec::new(),
+            reply_to,
             attachment,
         },
         root,
     ))
+}
+
+/// Citation de repli des anciens clients (« > <@a:b> … » puis une ligne
+/// vide) : retirée, la citation est affichée à partir du message d'origine.
+fn strip_reply_fallback(body: &str) -> String {
+    if !body.starts_with("> <") {
+        return body.to_owned();
+    }
+    let mut lines = body.lines().skip_while(|l| l.starts_with('>'));
+    let rest: Vec<&str> = lines.by_ref().skip_while(|l| l.trim().is_empty()).collect();
+    rest.join("\n")
 }
 
 /// Pièce jointe d'un message Matrix, et sa légende éventuelle.
@@ -1777,4 +1813,17 @@ fn random_secret() -> Result<String, String> {
         .and_then(|mut f| f.read_exact(&mut bytes))
         .map_err(|e| e.to_string())?;
     Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
+}
+
+#[cfg(test)]
+mod reply_tests {
+    #[test]
+    fn citation_de_repli_retiree() {
+        let body = "> <@alice:exemple.org> Question ?\n> suite\n\nRéponse\nsur deux lignes";
+        assert_eq!(
+            super::strip_reply_fallback(body),
+            "Réponse\nsur deux lignes"
+        );
+        assert_eq!(super::strip_reply_fallback("> cité seul"), "> cité seul");
+    }
 }

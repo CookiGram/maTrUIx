@@ -168,6 +168,8 @@ pub struct App {
     pub recovery: Option<String>,
     /// Espace choisi : la colonne ne montre que ses salons (`None` : tous).
     pub space: Option<RoomId>,
+    /// Message cité par le message en cours d'écriture dans le salon (`R`).
+    pub quoting: Option<EventId>,
     /// Première touche d'une suite à deux touches (vim : `gg`, `za`…).
     pub pending: Option<char>,
     /// Écran d'aide (`?`).
@@ -225,6 +227,7 @@ impl App {
             space: None,
             reacting: false,
             pending: None,
+            quoting: None,
             help: false,
             dialog: None,
             avatars,
@@ -1140,10 +1143,18 @@ impl App {
             self.status = "Message vide.".into();
             return;
         }
-        self.act(Action::Engine(Command::Send {
-            target: target.clone(),
-            body,
-        }));
+        let command = match (&target, self.quoting.take()) {
+            (Target::Room(room), Some(reply_to)) => Command::SendReply {
+                room: room.clone(),
+                body,
+                reply_to,
+            },
+            _ => Command::Send {
+                target: target.clone(),
+                body,
+            },
+        };
+        self.act(Action::Engine(command));
         self.status = "Envoyé.".into();
         if let Target::Room(_) = target {
             self.composer = None;
@@ -1153,6 +1164,18 @@ impl App {
 
     pub fn composer_close(&mut self) {
         self.composer = None;
+        self.quoting = None;
+    }
+
+    /// `R` : répondre au message choisi en le citant, dans le salon (hors fil).
+    pub fn start_quote(&mut self) {
+        let Some((target, _)) = self.selected_target() else {
+            return;
+        };
+        self.start_room_message();
+        if self.composer.is_some() {
+            self.quoting = Some(target);
+        }
     }
 
     /// Fil non lu suivant : le déplie et le place en haut de la vue.
