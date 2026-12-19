@@ -18,6 +18,7 @@ Client Matrix convivial, aussi fluide au clavier qu'à la souris, mono-serveur (
 
 - **Hypothèse à valider** : un service local (un seul processus, découpé en modules : moteur, décision des alertes, affichage des alertes, routeur « ouvrir <adresse> ») détient la session Matrix et fait une seule synchronisation ; toutes les interfaces sont des vues du même état. En découlent la cohérence des brouillons et des non-lus entre les vues, une position de lecture propre à chaque vue et une seule notification par mention, même si le salon est ouvert dans deux vues.
 - Rex fournit les onglets (et peut-être les notifications) ; **aucune dépendance à Rex pour le protocole Matrix**.
+- **Piège Rex** : sur ce poste, `/opt/homebrew/bin/rex` est (R)?ex, un outil de déploiement Perl, qui masque la CLI du terminal Rex dans le PATH. Appeler `"$REX_BIN_DIR/rex"` (variable définie dans les onglets Rex). Commandes utiles : `window new <nom>`, `window ls --json`, `focus <nom>`, `run`.
 - Pas d'Electron.
 - Réutiliser un SDK Matrix maintenu ; ne pas implémenter de chiffrement soi-même.
 - Les fils sont des fils Matrix standard (interopérables avec Element), affichés en ligne sous le message parent, sans volet latéral, et sans voler la position de défilement.
