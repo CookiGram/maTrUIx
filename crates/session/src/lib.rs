@@ -163,8 +163,13 @@ pub fn start(config: Config, apply: Apply) -> impl Fn(&Command) + Send + 'static
     let (tx, rx) = mpsc::unbounded_channel::<Command>();
     std::thread::spawn(move || {
         let Ok(rt) = runtime() else { return };
-        // Une erreur arrête la synchronisation ; les fenêtres gardent ce qui est chargé.
-        let _ = rt.block_on(run(config, apply, rx));
+        // Une erreur arrête la synchronisation ; les fenêtres gardent ce qui est
+        // chargé et affichent l'erreur.
+        let notify = Arc::clone(&apply);
+        if let Err(e) = rt.block_on(run(config, apply, rx)) {
+            let text = format!("Serveur injoignable : {e}");
+            notify(Box::new(move |engine| engine.set_notice(&text)));
+        }
     });
     move |command: &Command| {
         let _ = tx.send(command.clone());
@@ -176,6 +181,7 @@ async fn run(
     apply: Apply,
     mut outbox: mpsc::UnboundedReceiver<Command>,
 ) -> Result<(), String> {
+    apply(Box::new(|e| e.set_notice("Connexion au serveur…")));
     let passphrase = read_secret("store")?;
     let session = load_session()?;
     let client = Client::builder()
@@ -221,16 +227,19 @@ async fn run(
     // Rattrapage depuis le dernier passage (jeton gardé dans la base locale),
     // puis l'historique récent de chaque salon, tous en parallèle, marqué lu
     // (les accusés du serveur viendront).
+    apply(Box::new(|e| e.set_notice("Synchronisation…")));
     let first = client
-        .sync_once(SyncSettings::default())
+        .sync_once(SyncSettings::default().timeout(std::time::Duration::ZERO))
         .await
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| format!("synchronisation : {e}"))?;
+    apply(Box::new(|e| e.set_notice("Chargement des conversations…")));
     let mut loads = tokio::task::JoinSet::new();
     for room in client.joined_rooms() {
         let apply = Arc::clone(&apply);
         loads.spawn(async move { load_room(&room, &apply).await });
     }
     while loads.join_next().await.is_some() {}
+    apply(Box::new(|e| e.set_notice("")));
 
     // Envois des fenêtres vers le serveur.
     let sender = client.clone();

@@ -177,6 +177,9 @@ pub struct Engine {
     /// Avatar en cache local (chemin d'une vignette), par personne ou salon.
     #[serde(default)]
     avatars: HashMap<String, String>,
+    /// État de la liaison avec le serveur, à afficher (vide : tout va bien).
+    #[serde(default)]
+    notice: String,
     /// Compteur des messages reçus ou envoyés (voir `Room::recent`).
     #[serde(default)]
     activity_seq: u64,
@@ -196,6 +199,7 @@ impl Engine {
             drafts: HashMap::new(),
             avatars: HashMap::new(),
             activity_seq: 0,
+            notice: String::new(),
             next_event: 1,
             minute: 9 * 60,
             revision: 0,
@@ -231,6 +235,19 @@ impl Engine {
     /// Avatar d'une personne (`@…`) ou d'un salon (`!…`) : chemin d'une vignette.
     pub fn avatar(&self, key: &str) -> Option<&str> {
         self.avatars.get(key).map(String::as_str)
+    }
+
+    /// État de la liaison avec le serveur (« Synchronisation… », erreur) ;
+    /// vide quand tout va bien.
+    pub fn notice(&self) -> &str {
+        &self.notice
+    }
+
+    pub fn set_notice(&mut self, notice: &str) {
+        if self.notice != notice {
+            self.notice = notice.to_owned();
+            self.revision += 1;
+        }
     }
 
     pub fn set_avatar(&mut self, key: &str, path: &str) {

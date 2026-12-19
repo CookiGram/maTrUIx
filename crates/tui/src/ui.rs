@@ -593,7 +593,9 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         let block = panel(String::new(), false, theme::TIMELINE_BG);
         let inner = block.inner(timeline_area);
         frame.render_widget(block, timeline_area);
-        let text = if app.engine.me().0.is_empty() {
+        let text = if !app.engine.notice().is_empty() {
+            app.engine.notice()
+        } else if app.engine.me().0.is_empty() {
             "Connexion au serveur…"
         } else {
             "Chargement de tes salons…"
@@ -803,6 +805,12 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         }
     };
     let mut footer_spans = Vec::new();
+    if !app.engine.notice().is_empty() {
+        footer_spans.push(Span::styled(
+            format!(" {}  ", app.engine.notice()),
+            Style::new().fg(theme::UNREAD),
+        ));
+    }
     if !app.status.is_empty() {
         footer_spans.push(Span::styled(
             format!(" {}  ", app.status),
