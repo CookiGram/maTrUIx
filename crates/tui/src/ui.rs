@@ -5,6 +5,8 @@
 //! signale du contenu « non vu » que lorsqu'il y a vraiment du nouveau.
 
 use engine::{Target, UserId};
+use std::collections::HashMap;
+
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
@@ -151,6 +153,8 @@ pub struct Timeline {
     pub block_end: Vec<usize>,
     pub composer_line: Option<usize>,
     pub avatars: Vec<AvatarSlot>,
+    /// Première et dernière ligne de chaque réponse affichée (message, rang).
+    pub reply_lines: HashMap<(usize, usize), (usize, usize)>,
 }
 
 impl Timeline {
@@ -719,6 +723,7 @@ fn draw_main(frame: &mut Frame, app: &mut App) {
         app.geometry.rooms_inner = rooms_inner;
         return;
     };
+    let reply_choice = app.selected_reply();
     let ui = app.room_ui();
     let block = panel(
         String::new(),
@@ -752,9 +757,11 @@ fn draw_main(frame: &mut Frame, app: &mut App) {
         scroll = t.header_line[i].saturating_sub(1);
     } else if ui.follow && !t.header_line.is_empty() {
         let sel = ui.selected.min(t.header_line.len() - 1);
-        let (top, bottom) = match t.composer_line {
-            Some(c) => (c.saturating_sub(1), c + 1),
-            None => (t.header_line[sel], t.block_end[sel]),
+        let reply = reply_choice.and_then(|r| t.reply_lines.get(&(sel, r)).copied());
+        let (top, bottom) = match (t.composer_line, reply) {
+            (Some(c), _) => (c.saturating_sub(1), c + 1),
+            (None, Some((first, last))) => (first, last),
+            (None, None) => (t.header_line[sel], t.block_end[sel]),
         };
         if top < scroll {
             scroll = top;
@@ -1058,6 +1065,38 @@ mod tests_rooms {
         app.react_with("👍");
         let message = &app.engine.room(&room_id).unwrap().main()[app.room_ui().selected];
         assert!(message.reactions.is_empty());
+    }
+
+    #[test]
+    fn naviguer_dans_un_fil_et_reagir_a_une_reponse() {
+        let mut app = app();
+        // Premier message de ce salon qui a un fil, déplié.
+        let room = app.engine.room(app.room_id()).unwrap().clone();
+        let i = (0..room.main().len())
+            .find(|&i| !room.thread(&room.main()[i].id).is_empty())
+            .unwrap();
+        let root = room.main()[i].id.clone();
+        app.move_selection(-100);
+        app.move_selection(i as isize);
+        assert_eq!(app.room_ui().selected, i);
+        app.toggle_thread();
+        app.move_selection(1);
+        assert_eq!(app.selected_reply(), Some(0));
+        let (target, on) = app.selected_target().unwrap();
+        assert_eq!(on, Some(root.clone()));
+        app.react_with("👀");
+        let reply = app
+            .engine
+            .room(app.room_id())
+            .unwrap()
+            .find(&target)
+            .unwrap()
+            .clone();
+        assert_eq!(reply.reactions[0].key, "👀");
+        // Remonter : retour au message du fil.
+        app.move_selection(-1);
+        assert_eq!(app.selected_reply(), None);
+        assert_eq!(app.room_ui().selected, i);
     }
 
     #[test]

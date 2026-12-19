@@ -318,9 +318,17 @@ fn thread_section(
     }
     t.block_end.push(chip_line);
 
-    let fill = Style::new().bg(theme::THREAD_BG);
+    let chosen = if selected { app.selected_reply() } else { None };
     let text_max = width.saturating_sub(RAIL_X + 2 + 4 + 1).max(8);
     for (r, reply) in replies.iter().enumerate() {
+        // Réponse choisie : même fond que la carte sélectionnée.
+        let bg = if chosen == Some(r) {
+            theme::CARD_BG_SEL
+        } else {
+            theme::THREAD_BG
+        };
+        let fill = Style::new().bg(bg);
+        let first_line = t.lines.len();
         let new = !room.is_reply_read(&message.id, r) || ui.fresh.contains(&reply.id);
         let line_index = t.lines.len();
         t.avatar(
@@ -335,17 +343,17 @@ fn thread_section(
             app.engine.display_name(&reply.sender).to_owned(),
             Style::new()
                 .fg(color_of(&reply.sender))
-                .bg(theme::THREAD_BG)
+                .bg(bg)
                 .add_modifier(Modifier::BOLD),
         ));
         head.push(Span::styled(
             format!("  {}", reply.time_label()),
-            Style::new().fg(theme::DIM).bg(theme::THREAD_BG),
+            Style::new().fg(theme::DIM).bg(bg),
         ));
         if reply.edited {
             head.push(Span::styled(
                 "  modifié",
-                Style::new().fg(theme::DIM).bg(theme::THREAD_BG),
+                Style::new().fg(theme::DIM).bg(bg),
             ));
         }
         if reply.mention {
@@ -353,14 +361,14 @@ fn thread_section(
                 "  @ te mentionne",
                 Style::new()
                     .fg(theme::MENTION)
-                    .bg(theme::THREAD_BG)
+                    .bg(bg)
                     .add_modifier(Modifier::BOLD),
             ));
         }
         if new {
             head.push(Span::styled(
                 "  ● nouveau",
-                Style::new().fg(theme::UNREAD).bg(theme::THREAD_BG),
+                Style::new().fg(theme::UNREAD).bg(bg),
             ));
         }
         t.push(LineKind::Reply(i, r), fill_line(head, width, fill));
@@ -377,14 +385,11 @@ fn thread_section(
         if !reply.reactions.is_empty() {
             let mut line = rail();
             line.push(Span::styled("   ", fill));
-            line.extend(reaction_spans(
-                app,
-                &reply.reactions,
-                text_max,
-                theme::THREAD_BG,
-            ));
+            line.extend(reaction_spans(app, &reply.reactions, text_max, bg));
             t.push(LineKind::ReplyBody(i, r), fill_line(line, width, fill));
         }
+        t.reply_lines
+            .insert((i, r), (first_line, t.lines.len() - 1));
     }
 
     if composing {

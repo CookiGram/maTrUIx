@@ -104,6 +104,14 @@ impl Room {
             .find(|m| &m.id == id)
     }
 
+    /// Un message de la conversation ou d'un fil.
+    pub fn find(&self, id: &EventId) -> Option<&Message> {
+        self.main
+            .iter()
+            .chain(self.threads.values().flatten())
+            .find(|m| &m.id == id)
+    }
+
     pub fn main(&self) -> &[Message] {
         &self.main
     }

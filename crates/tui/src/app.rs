@@ -58,6 +58,9 @@ pub struct RoomUi {
     /// Messages lus pendant cette visite : ils gardent la marque « nouveau »
     /// jusqu'au changement de salon.
     pub fresh: HashSet<EventId>,
+    /// Réponse choisie dans le fil déplié du message sélectionné (racine, rang).
+    /// Ignorée si la sélection a changé de message entre-temps.
+    pub reply: Option<(EventId, usize)>,
 }
 
 /// Géométrie du dernier affichage, pour la souris et le marquage « lu ».
@@ -577,17 +580,80 @@ impl App {
         self.select_room(next.min(self.rooms.len().saturating_sub(1)));
     }
 
-    pub fn move_selection(&mut self, delta: isize) {
-        if self.pinned_thread().is_some() {
-            return;
+    /// Fil affiché sous son message (déplié, ou onglet de ce fil).
+    fn thread_open(&self, root: &EventId) -> bool {
+        self.room_ui().expanded.contains(root)
+            || matches!(&self.pinned, Some(Target::Thread(_, r)) if r == root)
+    }
+
+    /// Rang de la réponse choisie dans le fil du message sélectionné.
+    pub fn selected_reply(&self) -> Option<usize> {
+        let room = self.engine.room(self.room_id())?;
+        let root = room.main().get(self.room_ui().selected)?;
+        let (on, r) = self.room_ui().reply.clone()?;
+        (on == root.id && self.thread_open(&root.id) && r < room.thread(&root.id).len())
+            .then_some(r)
+    }
+
+    /// Message visé par les actions (réagir, modifier, supprimer) : la réponse
+    /// choisie, sinon le message sélectionné. Avec la racine de son fil.
+    pub fn selected_target(&self) -> Option<(EventId, Option<EventId>)> {
+        let room = self.engine.room(self.room_id())?;
+        let root = room.main().get(self.room_ui().selected)?;
+        match self.selected_reply() {
+            Some(r) => Some((room.thread(&root.id)[r].id.clone(), Some(root.id.clone()))),
+            None => Some((root.id.clone(), None)),
         }
+    }
+
+    /// Avance d'un cran à la fois, en passant par les réponses des fils dépliés.
+    pub fn move_selection(&mut self, delta: isize) {
         let len = self.main_len();
         if len == 0 {
             return;
         }
-        let ui = self.room_ui_mut();
-        ui.selected = ui.selected.saturating_add_signed(delta).min(len - 1);
-        ui.follow = true;
+        let pinned = self.pinned_thread().is_some();
+        for _ in 0..delta.unsigned_abs() {
+            let Some(room) = self.engine.room(self.room_id()) else {
+                return;
+            };
+            let selected = self.room_ui().selected.min(len - 1);
+            let root = room.main()[selected].id.clone();
+            let count = if self.thread_open(&root) {
+                room.thread(&root).len()
+            } else {
+                0
+            };
+            let reply = self.selected_reply();
+            let (next, next_reply) = if delta > 0 {
+                match reply {
+                    None if count > 0 => (selected, Some(0)),
+                    Some(r) if r + 1 < count => (selected, Some(r + 1)),
+                    _ if pinned || selected + 1 >= len => (selected, reply),
+                    _ => (selected + 1, None),
+                }
+            } else {
+                match reply {
+                    Some(0) => (selected, None),
+                    Some(r) => (selected, Some(r - 1)),
+                    None if pinned || selected == 0 => (selected, None),
+                    None => {
+                        let previous = room.main()[selected - 1].id.clone();
+                        let n = if self.thread_open(&previous) {
+                            room.thread(&previous).len()
+                        } else {
+                            0
+                        };
+                        (selected - 1, n.checked_sub(1))
+                    }
+                }
+            };
+            let next_root = room.main()[next].id.clone();
+            let ui = self.room_ui_mut();
+            ui.selected = next;
+            ui.reply = next_reply.map(|r| (next_root, r));
+            ui.follow = true;
+        }
     }
 
     pub fn select_edge(&mut self, last: bool) {
@@ -639,7 +705,7 @@ impl App {
     }
 
     pub fn start_react(&mut self) {
-        if self.selected_id().is_some() {
+        if self.selected_target().is_some() {
             self.reacting = true;
         }
     }
@@ -647,7 +713,7 @@ impl App {
     /// Réagit avec l'emoji choisi ; s'il y était déjà de ma part, le retire.
     pub fn react_with(&mut self, key: &str) {
         self.reacting = false;
-        let Some(target) = self.selected_id() else {
+        let Some((target, _)) = self.selected_target() else {
             return;
         };
         let room = self.room_id().clone();
@@ -655,7 +721,7 @@ impl App {
         let mine = self
             .engine
             .room(&room)
-            .and_then(|r| r.main().iter().find(|m| m.id == target))
+            .and_then(|r| r.find(&target))
             .and_then(|m| m.reactions.iter().find(|r| r.key == key))
             .and_then(|r| r.by.iter().find(|(who, _)| *who == me))
             .map(|(_, id)| id.clone());
@@ -788,12 +854,17 @@ impl App {
                 let ui = self.room_ui_mut();
                 ui.selected = i;
             }
-            Some(
-                LineKind::Summary(i)
-                | LineKind::Preview(i)
-                | LineKind::Reply(i, _)
-                | LineKind::ReplyBody(i, _),
-            ) => {
+            Some(LineKind::Reply(i, r) | LineKind::ReplyBody(i, r)) => {
+                let root = self
+                    .engine
+                    .room(self.room_id())
+                    .and_then(|room| room.main().get(i))
+                    .map(|m| m.id.clone());
+                let ui = self.room_ui_mut();
+                ui.selected = i;
+                ui.reply = root.map(|root| (root, r));
+            }
+            Some(LineKind::Summary(i) | LineKind::Preview(i)) => {
                 self.room_ui_mut().selected = i;
                 self.toggle_thread();
             }
