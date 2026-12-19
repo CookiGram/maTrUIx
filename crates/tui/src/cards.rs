@@ -125,13 +125,24 @@ pub fn build(app: &App, room: &Room, ui: &RoomUi, width: usize) -> Timeline {
                 row(header(app, message, is_new, text_max, bg)),
             );
         }
+        let body_style = if message.redacted {
+            Style::new()
+                .fg(theme::DIM)
+                .bg(bg)
+                .add_modifier(Modifier::ITALIC)
+        } else {
+            Style::new().fg(theme::TEXT).bg(bg)
+        };
         for chunk in wrap(&message.body, text_max) {
             t.push(
                 LineKind::Body(i),
-                row(vec![Span::styled(
-                    chunk,
-                    Style::new().fg(theme::TEXT).bg(bg),
-                )]),
+                row(vec![Span::styled(chunk, body_style)]),
+            );
+        }
+        if !message.reactions.is_empty() {
+            t.push(
+                LineKind::Body(i),
+                row(reaction_spans(app, &message.reactions, text_max, bg)),
             );
         }
         let mut bottom = lead.clone();
@@ -146,6 +157,35 @@ pub fn build(app: &App, room: &Room, ui: &RoomUi, width: usize) -> Timeline {
 }
 
 /// Nom (et marque « nouveau ») à gauche, heure à droite, sur `width` colonnes.
+/// Réactions : « 👍 2  ❤️ 1 » ; celles que j'ai mises sont surlignées.
+fn reaction_spans(
+    app: &App,
+    reactions: &[engine::Reaction],
+    width: usize,
+    bg: ratatui::style::Color,
+) -> Vec<Span<'static>> {
+    let me = app.engine.me();
+    let mut spans = Vec::new();
+    let mut used = 0;
+    for reaction in reactions {
+        let mine = reaction.by.iter().any(|(who, _)| who == me);
+        let label = format!(" {} {} ", reaction.key, reaction.by.len());
+        let w = Line::raw(label.as_str()).width() + 1;
+        if used + w > width {
+            break;
+        }
+        used += w;
+        let style = if mine {
+            Style::new().fg(theme::TEXT).bg(theme::ACCENT_SOFT)
+        } else {
+            Style::new().fg(theme::TEXT).bg(theme::CHIP_BG)
+        };
+        spans.push(Span::styled(label, style));
+        spans.push(Span::styled(" ", Style::new().bg(bg)));
+    }
+    spans
+}
+
 fn header(
     app: &App,
     message: &Message,
@@ -161,13 +201,26 @@ fn header(
             .bg(bg)
             .add_modifier(Modifier::BOLD),
     )];
+    if message.mention {
+        spans.push(Span::styled(
+            "  @ te mentionne",
+            Style::new()
+                .fg(theme::MENTION)
+                .bg(bg)
+                .add_modifier(Modifier::BOLD),
+        ));
+    }
     if is_new {
         spans.push(Span::styled(
             "  ● nouveau",
             Style::new().fg(theme::UNREAD).bg(bg),
         ));
     }
-    let time = message.time_label();
+    let time = if message.edited {
+        format!("modifié · {}", message.time_label())
+    } else {
+        message.time_label()
+    };
     let used = Line::from(spans.clone()).width();
     let pad = width.saturating_sub(used + time.chars().count()).max(1);
     spans.push(Span::styled(" ".repeat(pad), Style::new().bg(bg)));
@@ -289,6 +342,21 @@ fn thread_section(
             format!("  {}", reply.time_label()),
             Style::new().fg(theme::DIM).bg(theme::THREAD_BG),
         ));
+        if reply.edited {
+            head.push(Span::styled(
+                "  modifié",
+                Style::new().fg(theme::DIM).bg(theme::THREAD_BG),
+            ));
+        }
+        if reply.mention {
+            head.push(Span::styled(
+                "  @ te mentionne",
+                Style::new()
+                    .fg(theme::MENTION)
+                    .bg(theme::THREAD_BG)
+                    .add_modifier(Modifier::BOLD),
+            ));
+        }
         if new {
             head.push(Span::styled(
                 "  ● nouveau",
@@ -296,9 +364,25 @@ fn thread_section(
             ));
         }
         t.push(LineKind::Reply(i, r), fill_line(head, width, fill));
+        let reply_style = if reply.redacted {
+            fill.fg(theme::DIM).add_modifier(Modifier::ITALIC)
+        } else {
+            fill
+        };
         for chunk in wrap(&reply.body, text_max) {
             let mut line = rail();
-            line.push(Span::styled(format!("   {chunk}"), fill));
+            line.push(Span::styled(format!("   {chunk}"), reply_style));
+            t.push(LineKind::ReplyBody(i, r), fill_line(line, width, fill));
+        }
+        if !reply.reactions.is_empty() {
+            let mut line = rail();
+            line.push(Span::styled("   ", fill));
+            line.extend(reaction_spans(
+                app,
+                &reply.reactions,
+                text_max,
+                theme::THREAD_BG,
+            ));
             t.push(LineKind::ReplyBody(i, r), fill_line(line, width, fill));
         }
     }

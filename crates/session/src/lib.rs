@@ -19,16 +19,22 @@ use matrix_sdk::authentication::oauth::registration::{
     ApplicationType, ClientMetadata, Localized, OAuthGrantType,
 };
 use matrix_sdk::config::SyncSettings;
+use matrix_sdk::deserialized_responses::SyncOrStrippedState;
 use matrix_sdk::deserialized_responses::TimelineEvent;
 use matrix_sdk::encryption::{BackupDownloadStrategy, EncryptionSettings};
 use matrix_sdk::media::{MediaFormat, MediaRequestParameters, MediaThumbnailSettings};
 use matrix_sdk::room::MessagesOptions;
+use matrix_sdk::ruma::api::client::receipt::create_receipt::v3::ReceiptType as CreateReceiptType;
+use matrix_sdk::ruma::events::SyncStateEvent;
+use matrix_sdk::ruma::events::receipt::{ReceiptThread, ReceiptType};
 use matrix_sdk::ruma::events::relation::Thread;
 use matrix_sdk::ruma::events::room::MediaSource;
 use matrix_sdk::ruma::events::room::encrypted::Relation as EncryptedRelation;
 use matrix_sdk::ruma::events::room::message::{Relation, RoomMessageEventContent};
+use matrix_sdk::ruma::events::room::redaction::SyncRoomRedactionEvent;
+use matrix_sdk::ruma::events::space::child::SpaceChildEventContent;
 use matrix_sdk::ruma::events::{
-    AnySyncMessageLikeEvent, AnySyncTimelineEvent, SyncMessageLikeEvent,
+    AnySyncMessageLikeEvent, AnySyncTimelineEvent, Mentions, SyncMessageLikeEvent,
 };
 use matrix_sdk::ruma::serde::Raw;
 use matrix_sdk::ruma::{OwnedEventId, OwnedMxcUri, OwnedRoomId, UInt};
@@ -165,14 +171,18 @@ pub type Change = Box<dyn FnOnce(&mut Engine) + Send>;
 /// Démarre la session dans un fil à part : restauration depuis le Trousseau,
 /// chargement des salons, puis synchronisation continue. Renvoie de quoi
 /// transmettre les commandes des fenêtres (envois) au serveur.
-pub fn start(config: Config, apply: Apply) -> impl Fn(&Command) + Send + 'static {
+/// Affichage d'une alerte (titre, texte), décidée par le moteur : une seule
+/// par message, quel que soit le nombre de fenêtres. Jamais le texte du message.
+pub type Alert = Arc<dyn Fn(&str, &str) + Send + Sync>;
+
+pub fn start(config: Config, apply: Apply, alert: Alert) -> impl Fn(&Command) + Send + 'static {
     let (tx, rx) = mpsc::unbounded_channel::<Command>();
     std::thread::spawn(move || {
         let Ok(rt) = runtime() else { return };
         // Une erreur arrête la synchronisation ; les fenêtres gardent ce qui est
         // chargé et affichent l'erreur.
         let notify = Arc::clone(&apply);
-        if let Err(e) = rt.block_on(run(config, apply, rx)) {
+        if let Err(e) = rt.block_on(run(config, apply, alert, rx)) {
             // Jeton refusé même après renouvellement : la session est finie,
             // la prochaine ouverture repasse par la connexion SSO.
             let text = if e.contains("M_UNKNOWN_TOKEN") || e.contains("refresh") {
@@ -192,6 +202,7 @@ pub fn start(config: Config, apply: Apply) -> impl Fn(&Command) + Send + 'static
 async fn run(
     config: Config,
     apply: Apply,
+    alert: Alert,
     mut outbox: mpsc::UnboundedReceiver<Command>,
 ) -> Result<(), String> {
     apply(Box::new(|e| e.set_notice("Connexion au serveur…")));
@@ -262,6 +273,7 @@ async fn run(
                     let _ = send(&sender, &target, &body).await;
                 }
                 Command::Recover { key } => recover(&sender, key.0, &recovering).await,
+                Command::MarkRead { target, up_to } => send_receipt(&sender, &target, &up_to).await,
                 _ => {}
             }
         }
@@ -274,14 +286,23 @@ async fn run(
         .sync_with_callback(settings, move |response| {
             let client = syncing.clone();
             let apply = Arc::clone(&apply);
+            let alert = Arc::clone(&alert);
             async move {
                 for (room_id, update) in response.rooms.joined {
-                    let Some(room) = client.get_room(&room_id).filter(|r| !r.is_space()) else {
+                    let Some(room) = client.get_room(&room_id) else {
                         continue;
                     };
                     upsert_room(&room, &apply).await;
+                    if room.is_space() {
+                        continue;
+                    }
                     for event in &update.timeline.events {
+                        alert_if_needed(&room, event, &alert).await;
                         push(&room, event, &apply).await;
+                    }
+                    // Accusés de lecture (les miens, posés depuis un autre client).
+                    if !update.ephemeral.is_empty() {
+                        apply(room_receipts(&room, false).await);
                     }
                 }
                 LoopCtrl::Continue
@@ -292,9 +313,29 @@ async fn run(
 }
 
 async fn upsert_room(room: &Room, apply: &Apply) {
-    // Les espaces (groupes de salons) n'ont pas de messages : pas encore gérés,
-    // donc pas dans la liste des conversations.
+    // Espace (groupe de salons) : pas une conversation, mais un filtre.
     if room.is_space() {
+        let id = RoomId(room.room_id().to_string());
+        let name = room
+            .display_name()
+            .await
+            .map(|n| n.to_string())
+            .unwrap_or_else(|_| id.0.clone());
+        let mut children = Vec::new();
+        if let Ok(events) = room
+            .get_state_events_static::<SpaceChildEventContent>()
+            .await
+        {
+            for raw in events {
+                if let Ok(SyncOrStrippedState::Sync(SyncStateEvent::Original(e))) =
+                    raw.deserialize()
+                    && !e.content.via.is_empty()
+                {
+                    children.push(RoomId(e.state_key.to_string()));
+                }
+            }
+        }
+        apply(Box::new(move |e| e.upsert_space(id, &name, children)));
         return;
     }
     let id = RoomId(room.room_id().to_string());
@@ -452,6 +493,9 @@ async fn load_all(client: &Client, apply: &Apply, first: bool) {
 /// tout est marqué lu. Ensuite, seuls les nouveaux messages s'ajoutent.
 async fn load_cached(room: &Room, apply: &Apply, first: bool) {
     if room.is_space() {
+        if first {
+            upsert_room(room, apply).await;
+        }
         return;
     }
     let client = room.client();
@@ -492,18 +536,132 @@ async fn load_cached(room: &Room, apply: &Apply, first: bool) {
             changes.extend(prepare(room, event, apply).await);
         }
     }
-    let id = RoomId(room.room_id().to_string());
-    if changes.is_empty() && !first {
-        return;
-    }
+    // Positions de lecture du serveur (partagées avec Element) ; au premier
+    // passage, ce qui n'a pas d'accusé est considéré comme lu.
+    let receipts = room_receipts(room, first).await;
     apply(Box::new(move |e| {
         for change in changes {
             change(e);
         }
-        if first {
-            let _ = e.mark_room_read(&id);
-        }
+        receipts(e);
     }));
+}
+
+/// Mes accusés de lecture dans ce salon (conversation et chaque fil connu),
+/// sous forme de modification du moteur.
+async fn room_receipts(room: &Room, initial: bool) -> Change {
+    let room_id = RoomId(room.room_id().to_string());
+    let Some(me) = room.client().user_id().map(ToOwned::to_owned) else {
+        return Box::new(|_| {});
+    };
+    // Conversation : le plus récent des accusés « principal » et « sans fil ».
+    let mut main: Option<(OwnedEventId, u64)> = None;
+    for thread in [ReceiptThread::Main, ReceiptThread::Unthreaded] {
+        if let Ok(Some((id, receipt))) = room
+            .load_user_receipt(ReceiptType::Read, &thread, &me)
+            .await
+        {
+            let ts = receipt.ts.map(|t| u64::from(t.0)).unwrap_or(0);
+            if main.as_ref().is_none_or(|(_, best)| ts > *best) {
+                main = Some((id, ts));
+            }
+        }
+    }
+    // Fils : ceux du cache du salon.
+    let mut roots = std::collections::BTreeSet::new();
+    if let Some(cache) = room.client().event_cache()
+        && let Ok((cache, _handles)) = cache.room(room.room_id()).await
+        && let Ok(events) = cache.events().await
+    {
+        let me = me_in(room).await;
+        for event in &events {
+            if let Some(Decoded::Message(_, Some(root))) = decode(event, &me) {
+                roots.insert(root);
+            }
+        }
+    }
+    let mut threads = Vec::new();
+    for root in roots {
+        let Ok(owned) = OwnedEventId::try_from(root.0.as_str()) else {
+            continue;
+        };
+        let last = room
+            .load_user_receipt(ReceiptType::Read, &ReceiptThread::Thread(owned), &me)
+            .await
+            .ok()
+            .flatten()
+            .map(|(id, _)| EventId(id.to_string()));
+        threads.push((root, last));
+    }
+    let main = main.map(|(id, _)| EventId(id.to_string()));
+    Box::new(move |e| e.apply_receipts(&room_id, main.as_ref(), &threads, initial))
+}
+
+/// Accusé de lecture vers le serveur (visible des autres membres, comme dans
+/// Element). Les échos locaux, pas encore revenus du serveur, sont ignorés.
+async fn send_receipt(client: &Client, target: &Target, up_to: &EventId) {
+    let Ok(event) = OwnedEventId::try_from(up_to.0.as_str()) else {
+        return;
+    };
+    if up_to.0.starts_with("$ev") && up_to.0[3..].chars().all(|c| c.is_ascii_digit()) {
+        return;
+    }
+    let Some(room) = OwnedRoomId::try_from(target.room().0.as_str())
+        .ok()
+        .and_then(|id| client.get_room(&id))
+    else {
+        return;
+    };
+    let thread = match target {
+        Target::Room(_) => ReceiptThread::Main,
+        Target::Thread(_, root) => match OwnedEventId::try_from(root.0.as_str()) {
+            Ok(root) => ReceiptThread::Thread(root),
+            Err(_) => return,
+        },
+    };
+    let _ = room
+        .send_single_receipt(CreateReceiptType::Read, thread, event)
+        .await;
+}
+
+/// Messages déjà signalés (une alerte par message, une seule fois).
+static ALERTED: std::sync::LazyLock<std::sync::Mutex<std::collections::HashSet<String>>> =
+    std::sync::LazyLock::new(Default::default);
+
+/// Alerte pour un nouveau message qui me mentionne, ou dans une conversation
+/// directe. Le texte du message n'y figure jamais.
+async fn alert_if_needed(room: &Room, event: &TimelineEvent, alert: &Alert) {
+    let me = me_in(room).await;
+    let Some(Decoded::Message(message, _)) = decode(event, &me) else {
+        return;
+    };
+    if message.sender.0 == me.id {
+        return;
+    }
+    let direct = room.is_direct().await.unwrap_or(false);
+    if !message.mention && !direct {
+        return;
+    }
+    if let Ok(mut seen) = ALERTED.lock()
+        && !seen.insert(message.id.0.clone())
+    {
+        return;
+    }
+    let room_name = room
+        .display_name()
+        .await
+        .map(|n| n.to_string())
+        .unwrap_or_default();
+    let who = match room.get_member_no_sync(&sender_id(&message.sender)).await {
+        Ok(Some(member)) => member.name().to_owned(),
+        _ => message.sender.0.clone(),
+    };
+    let text = if message.mention {
+        format!("{who} te mentionne dans {room_name}")
+    } else {
+        format!("Nouveau message de {who}")
+    };
+    alert("maTrUIx", &text);
 }
 
 /// Historique récent demandé au serveur (après récupération des clés, pour
@@ -523,12 +681,12 @@ async fn load_room(room: &Room, apply: &Apply) {
             changes.extend(prepare(room, event, apply).await);
         }
     }
-    let id = RoomId(room.room_id().to_string());
+    let receipts = room_receipts(room, true).await;
     apply(Box::new(move |e| {
         for change in changes {
             change(e);
         }
-        let _ = e.mark_room_read(&id);
+        receipts(e);
     }));
 }
 
@@ -542,8 +700,53 @@ async fn push(room: &Room, event: &TimelineEvent, apply: &Apply) {
 
 /// Modification du moteur qui ajoute un événement (avec le nom de l'auteur),
 /// sans l'appliquer : un chargement en applique plusieurs d'un coup.
+/// Qui je suis dans ce salon (identifiant, partie locale, nom affiché).
+async fn me_in(room: &Room) -> Me {
+    let id = room
+        .client()
+        .user_id()
+        .map(|u| u.to_string())
+        .unwrap_or_default();
+    let local = id
+        .trim_start_matches('@')
+        .split(':')
+        .next()
+        .unwrap_or("")
+        .to_owned();
+    let name = match room
+        .get_member_no_sync(&sender_id(&UserId(id.clone())))
+        .await
+    {
+        Ok(Some(member)) => member.display_name().unwrap_or("").to_owned(),
+        _ => String::new(),
+    };
+    Me { id, local, name }
+}
+
 async fn prepare(room: &Room, event: &TimelineEvent, apply: &Apply) -> Option<Change> {
-    let (message, root) = decode(event)?;
+    let me = me_in(room).await;
+    let room_id = RoomId(room.room_id().to_string());
+    let (message, root) = match decode(event, &me)? {
+        Decoded::Message(message, root) => (message, root),
+        Decoded::Edit { target, body } => {
+            return Some(Box::new(move |e| {
+                e.edit(&room_id, &target, &body);
+            }));
+        }
+        Decoded::Reaction {
+            target,
+            key,
+            sender,
+            id,
+        } => {
+            return Some(Box::new(move |e| {
+                e.react(&room_id, &target, &key, sender, id)
+            }));
+        }
+        Decoded::Redaction { target } => {
+            return Some(Box::new(move |e| e.redact(&room_id, &target)));
+        }
+    };
     let sender = message.sender.clone();
     let name = match room.get_member_no_sync(&sender_id(&sender)).await {
         Ok(Some(member)) => {
@@ -575,22 +778,57 @@ fn sender_id(user: &UserId) -> matrix_sdk::ruma::OwnedUserId {
         .unwrap_or_else(|_| matrix_sdk::ruma::owned_user_id!("@inconnu:invalid"))
 }
 
-fn decode(event: &TimelineEvent) -> Option<(Message, Option<EventId>)> {
+/// Ce qu'un événement de la conversation change.
+enum Decoded {
+    Message(Message, Option<EventId>),
+    Edit {
+        target: EventId,
+        body: String,
+    },
+    Reaction {
+        target: EventId,
+        key: String,
+        sender: UserId,
+        id: EventId,
+    },
+    Redaction {
+        target: EventId,
+    },
+}
+
+/// Qui je suis, pour repérer les mentions.
+struct Me {
+    id: String,
+    local: String,
+    name: String,
+}
+
+fn decode(event: &TimelineEvent, me: &Me) -> Option<Decoded> {
     let any = event.raw().deserialize().ok()?;
     let id = EventId(any.event_id().to_string());
     let sender = UserId(any.sender().to_string());
     let stamp = u64::from(any.origin_server_ts().as_secs());
     let minute = local_minute(stamp);
+    let mut mention = false;
     let (body, root) = match any {
         AnySyncTimelineEvent::MessageLike(AnySyncMessageLikeEvent::RoomMessage(
             SyncMessageLikeEvent::Original(e),
         )) => {
             let root = match &e.content.relates_to {
-                Some(Relation::Replacement(_)) => return None,
+                Some(Relation::Replacement(r)) => {
+                    return Some(Decoded::Edit {
+                        target: EventId(r.event_id.to_string()),
+                        body: r.new_content.msgtype.body().to_owned(),
+                    });
+                }
                 Some(Relation::Thread(t)) => Some(EventId(t.event_id.to_string())),
                 _ => None,
             };
-            (e.content.body().to_owned(), root)
+            let body = e.content.body().to_owned();
+            if sender.0 != me.id {
+                mention = mentions_me(e.content.mentions.as_ref(), &body, me);
+            }
+            (body, root)
         }
         AnySyncTimelineEvent::MessageLike(AnySyncMessageLikeEvent::RoomEncrypted(
             SyncMessageLikeEvent::Original(e),
@@ -605,9 +843,37 @@ fn decode(event: &TimelineEvent) -> Option<(Message, Option<EventId>)> {
                 root,
             )
         }
+        AnySyncTimelineEvent::MessageLike(AnySyncMessageLikeEvent::Reaction(
+            SyncMessageLikeEvent::Original(e),
+        )) => {
+            return Some(Decoded::Reaction {
+                target: EventId(e.content.relates_to.event_id.to_string()),
+                key: e.content.relates_to.key.clone(),
+                sender,
+                id,
+            });
+        }
+        AnySyncTimelineEvent::MessageLike(AnySyncMessageLikeEvent::RoomRedaction(
+            SyncRoomRedactionEvent::Original(e),
+        )) => {
+            let target = e.redacts.clone().or_else(|| e.content.redacts.clone())?;
+            return Some(Decoded::Redaction {
+                target: EventId(target.to_string()),
+            });
+        }
+        // Message déjà supprimé quand on le charge.
+        AnySyncTimelineEvent::MessageLike(AnySyncMessageLikeEvent::RoomMessage(
+            SyncMessageLikeEvent::Redacted(_),
+        )) => ("Message supprimé".to_owned(), None),
         _ => return None,
     };
-    Some((
+    let redacted = matches!(
+        event.raw().deserialize(),
+        Ok(AnySyncTimelineEvent::MessageLike(
+            AnySyncMessageLikeEvent::RoomMessage(SyncMessageLikeEvent::Redacted(_))
+        ))
+    );
+    Some(Decoded::Message(
         Message {
             id,
             sender,
@@ -615,9 +881,26 @@ fn decode(event: &TimelineEvent) -> Option<(Message, Option<EventId>)> {
             minute,
             pending: false,
             stamp,
+            edited: false,
+            redacted,
+            mention,
+            reactions: Vec::new(),
         },
         root,
     ))
+}
+
+/// Me mentionne-t-on ? Mentions explicites (Matrix 1.7) d'abord, sinon mon
+/// identifiant ou mon nom dans le texte.
+fn mentions_me(mentions: Option<&Mentions>, body: &str, me: &Me) -> bool {
+    if let Some(m) = mentions {
+        return m.room || m.user_ids.iter().any(|u| u.as_str() == me.id);
+    }
+    let text = body.to_lowercase();
+    [&me.id, &me.local, &me.name]
+        .into_iter()
+        .filter(|w| w.chars().count() >= 3)
+        .any(|w| text.contains(&w.to_lowercase()))
 }
 
 async fn send(client: &Client, target: &Target, body: &str) -> Result<(), String> {

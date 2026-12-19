@@ -34,6 +34,11 @@ pub mod theme {
     pub const CARD_BG_SEL: Color = Color::Rgb(52, 70, 104);
     pub const THREAD_BG: Color = Color::Rgb(28, 35, 54);
     pub const PANEL_SEL: Color = Color::Rgb(36, 52, 92);
+    /// Mentions : rose vif, distinct du jaune des non-lus.
+    pub const MENTION: Color = Color::Rgb(240, 110, 150);
+    /// Pastilles des réactions ; les miennes en bleu doux.
+    pub const CHIP_BG: Color = Color::Rgb(58, 68, 94);
+    pub const ACCENT_SOFT: Color = Color::Rgb(45, 92, 120);
 }
 
 const PALETTE: [Color; 6] = [
@@ -411,7 +416,10 @@ fn draw_rooms(frame: &mut Frame, app: &App, area: Rect) -> Rect {
     let block = panel(
         match &app.search {
             Some((query, _)) => format!(" 🔍 {query}▏ "),
-            None => " Conversations ".into(),
+            None => match app.space_name() {
+                Some(space) => format!(" {space} "),
+                None => " Conversations ".into(),
+            },
         },
         app.focus == Focus::Rooms,
         theme::SIDEBAR_BG,
@@ -442,6 +450,16 @@ fn draw_rooms(frame: &mut Frame, app: &App, area: Rect) -> Rect {
             name_style = name_style.add_modifier(Modifier::BOLD);
         }
         let mut pills = Vec::new();
+        if summary.mentions > 0 {
+            pills.push(Span::styled(
+                format!(" @{} ", summary.mentions),
+                Style::new()
+                    .bg(theme::MENTION)
+                    .fg(Color::Black)
+                    .add_modifier(Modifier::BOLD),
+            ));
+            pills.push(Span::styled(" ", Style::new().bg(bg)));
+        }
         if summary.unread_main > 0 {
             pills.push(Span::styled(
                 format!(" {} ", summary.unread_main),
@@ -833,6 +851,7 @@ fn draw_main(frame: &mut Frame, app: &mut App) {
                 ("o", "onglet Rex"),
                 ("ctrl+o", "sans basculer"),
                 ("/", "chercher"),
+                ("e", "espace"),
                 ("s", "tri"),
                 ("q", "quitter"),
             ],

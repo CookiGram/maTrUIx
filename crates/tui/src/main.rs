@@ -6,6 +6,7 @@
 mod app;
 mod avatars;
 mod cards;
+mod notify;
 mod splash;
 mod ui;
 mod wizard;
@@ -63,7 +64,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     .unwrap_or_default();
                 let apply: session::Apply =
                     std::sync::Arc::new(move |change| feed.update(move |e| change(e)));
-                let outbox = session::start(config, apply);
+                let outbox = session::start(config, apply, std::sync::Arc::new(notify::show));
                 link::Host::live(
                     engine::Engine::new(engine::UserId(user.clone()), &user),
                     Box::new(outbox),
@@ -446,6 +447,7 @@ fn handle_key(app: &mut App, key: KeyEvent) {
                 KeyCode::Up => app.move_room(-1),
                 KeyCode::Down => app.move_room(1),
                 KeyCode::Char('s') => app.toggle_room_order(),
+                KeyCode::Char('e') => app.next_space(),
                 KeyCode::Enter | KeyCode::Right => app.focus = Focus::Timeline,
                 _ => {}
             },

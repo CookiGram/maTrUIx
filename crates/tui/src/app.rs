@@ -90,6 +90,8 @@ pub struct App {
     pub search: Option<(String, usize)>,
     /// Saisie de la clé de récupération du chiffrement (jamais gardée ailleurs).
     pub recovery: Option<String>,
+    /// Espace choisi : la colonne ne montre que ses salons (`None` : tous).
+    pub space: Option<RoomId>,
     /// Relié à un vrai serveur (sinon : maquette fictive, touches F5 et F6).
     pub live: bool,
     /// Fichier de configuration où garder les préférences (absent en maquette).
@@ -129,6 +131,7 @@ impl App {
             config_path: None,
             search: None,
             recovery: None,
+            space: None,
             avatars,
             style: TimelineStyle::default(),
         };
@@ -220,7 +223,11 @@ impl App {
     /// Salons affichés dans la colonne : tous, ou ceux qui correspondent à la
     /// recherche (sans tenir compte des majuscules ni des accents).
     pub fn visible_rooms(&self) -> Vec<engine::RoomSummary> {
-        let rooms = self.room_summaries();
+        let mut rooms = self.room_summaries();
+        if let Some(space) = &self.space {
+            let members = self.engine.space_rooms(space);
+            rooms.retain(|r| members.contains(&r.id));
+        }
         match &self.search {
             Some((query, _)) if !query.trim().is_empty() => {
                 let query = fold(query.trim());
@@ -238,6 +245,47 @@ impl App {
         match &self.search {
             Some((_, pick)) => Some(*pick),
             None => (!self.rooms.is_empty()).then_some(self.current),
+        }
+    }
+
+    /// Nom de l'espace choisi, s'il y en a un.
+    pub fn space_name(&self) -> Option<&str> {
+        let id = self.space.as_ref()?;
+        self.engine
+            .spaces()
+            .iter()
+            .find(|s| &s.id == id)
+            .map(|s| s.name.as_str())
+    }
+
+    /// Espace suivant (puis « toutes les conversations »).
+    pub fn next_space(&mut self) {
+        let spaces = self.engine.spaces();
+        if spaces.is_empty() {
+            self.status = "Aucun espace.".into();
+            return;
+        }
+        let next = match &self.space {
+            None => Some(0),
+            Some(id) => spaces
+                .iter()
+                .position(|s| &s.id == id)
+                .map(|i| i + 1)
+                .filter(|&i| i < spaces.len()),
+        };
+        self.space = next.map(|i| spaces[i].id.clone());
+        self.status = match self.space_name() {
+            Some(name) => format!("Espace : {name}"),
+            None => "Toutes les conversations".into(),
+        };
+        self.geometry.rooms_scroll = 0;
+        self.geometry.rooms_follow = true;
+        // La conversation choisie hors de l'espace : prendre la première visible.
+        if let Some(first) = self.visible_rooms().first()
+            && !self.visible_rooms().iter().any(|r| &r.id == self.room_id())
+            && let Some(index) = self.rooms.iter().position(|r| *r == first.id)
+        {
+            self.select_room(index);
         }
     }
 
@@ -437,7 +485,22 @@ impl App {
                 None => (String::from("maTrUIx"), 0, 0),
             },
         };
+        let mentions: usize = match &self.pinned {
+            None => self.engine.rooms().iter().map(|r| r.mentions).sum(),
+            Some(target) => self
+                .engine
+                .room(target.room())
+                .map(|r| r.unread_mentions())
+                .unwrap_or(0),
+        };
         let mut parts = Vec::new();
+        if mentions > 0 {
+            parts.push(if mentions == 1 {
+                "1 mention".to_owned()
+            } else {
+                format!("{mentions} mentions")
+            });
+        }
         if unread > 0 {
             parts.push(if unread == 1 {
                 "1 non lu".to_owned()
@@ -454,6 +517,8 @@ impl App {
         }
         if parts.is_empty() {
             (State::Idle, title, None)
+        } else if mentions > 0 {
+            (State::Blocked, title, Some(parts.join(" · ")))
         } else {
             (State::Done, title, Some(parts.join(" · ")))
         }

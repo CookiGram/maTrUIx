@@ -12,12 +12,15 @@ Client [Matrix](https://matrix.org) pour le terminal [Rex](https://terminaltrove
 
 - **Première connexion guidée** : l’assistant interroge le serveur (homeserver, MAS, synchronisation simplifiée), puis la connexion se fait par ton SSO dans le navigateur. Le client ne voit jamais de mot de passe.
 - **Tes vrais salons** : historique récent, nouveaux messages en direct, envoi dans un salon ou dans un fil (fils Matrix standard, compatibles Element).
-- **Conversations** : avatars du serveur (initiales à défaut), tri par dernière activité ou alphabétique, recherche par nom.
+- **Conversations** : avatars du serveur (initiales à défaut), tri par dernière activité ou alphabétique, recherche par nom, filtre par espace.
+- **Messages** : modifications, réactions et suppressions affichées ; messages chiffrés lisibles après vérification de l’appareil par la clé de récupération d’Element.
+- **Lu/non-lu partagé** avec les autres clients (accusés de lecture Matrix, par conversation et par fil).
+- **Mentions** : signalées dans la conversation et la liste, alerte macOS pour une mention ou un message direct (sans le texte du message).
 - **Fils intercalés** : un fil reste sous son message, se déplie sur place, et l’on y répond sans quitter la conversation. Lu/non-lu par fil, saut au prochain fil non lu.
 - **Onglets Rex** : un salon ou un fil s’ouvre seul dans un onglet, en plein écran ; un seul onglet par cible ; reprise des onglets après un redémarrage de Rex ; état des non-lus signalé à Rex.
 - **Un seul moteur partagé** entre toutes les fenêtres : mêmes brouillons, mêmes non-lus, une seule session Matrix.
 
-**Pas encore** : messages chiffrés (vérification de l’appareil à venir : ils s’affichent comme illisibles), accusés de lecture envoyés au serveur, modifications et réactions, pièces jointes, mentions et notifications, commandes `/admin`.
+**Pas encore** : réagir ou modifier depuis le client, pièces jointes, vérification par emoji, commandes `/admin`.
 
 ## Prérequis
 
@@ -44,6 +47,8 @@ Au premier lancement, l’assistant demande le nom de ton serveur, puis ouvre la
 | `↑` `↓` | conversation ou message précédent / suivant |
 | `/` | chercher une conversation par son nom |
 | `s` | trier : dernière active en haut, ou alphabétique |
+| `e` | espace suivant (filtre de la liste), puis toutes les conversations |
+| `V` | vérifier l’appareil avec la clé de récupération (messages chiffrés) |
 | `Entrée` | ouvrir la conversation ; déplier ou replier un fil |
 | `i` | écrire dans la conversation |
 | `r` | répondre dans le fil du message choisi |

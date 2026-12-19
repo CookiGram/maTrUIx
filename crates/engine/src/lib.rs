@@ -30,6 +30,26 @@ pub struct Message {
     /// Date d'envoi en secondes depuis 1970 (0 : inconnue, données fictives).
     #[serde(default)]
     pub stamp: u64,
+    /// Texte modifié par son auteur après l'envoi.
+    #[serde(default)]
+    pub edited: bool,
+    /// Supprimé (le texte n'est plus disponible).
+    #[serde(default)]
+    pub redacted: bool,
+    /// Me mentionne (ou mentionne tout le salon).
+    #[serde(default)]
+    pub mention: bool,
+    /// Réactions, dans l'ordre d'arrivée de chaque emoji.
+    #[serde(default)]
+    pub reactions: Vec<Reaction>,
+}
+
+/// Une réaction (un emoji) et ceux qui l'ont mise, avec l'événement de chacun
+/// (pour pouvoir la retirer s'il est supprimé).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Reaction {
+    pub key: String,
+    pub by: Vec<(UserId, EventId)>,
 }
 
 impl Message {
@@ -125,6 +145,40 @@ impl Room {
             .filter(|root| self.unread_in_thread(root) > 0)
             .count()
     }
+
+    /// Messages non lus qui me mentionnent (conversation et fils).
+    pub fn unread_mentions(&self) -> usize {
+        let main = self.main[self.read_main.min(self.main.len())..]
+            .iter()
+            .filter(|m| m.mention)
+            .count();
+        let threads: usize = self
+            .threads
+            .iter()
+            .map(|(root, replies)| {
+                let read = self.read_threads.get(root).copied().unwrap_or(0);
+                replies[read.min(replies.len())..]
+                    .iter()
+                    .filter(|m| m.mention)
+                    .count()
+            })
+            .sum();
+        main + threads
+    }
+
+    fn messages_mut(&mut self) -> impl Iterator<Item = &mut Message> {
+        self.main
+            .iter_mut()
+            .chain(self.threads.values_mut().flatten())
+    }
+}
+
+/// Un espace : groupe de salons (et d'autres espaces).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Space {
+    pub id: RoomId,
+    pub name: String,
+    pub children: Vec<RoomId>,
 }
 
 /// Résumé d'un salon pour la liste des conversations.
@@ -138,6 +192,8 @@ pub struct RoomSummary {
     pub activity: u64,
     /// Rang du dernier message (départage deux activités égales).
     pub recent: u64,
+    /// Mentions non lues.
+    pub mentions: usize,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -219,6 +275,8 @@ pub struct Engine {
     notice: String,
     #[serde(default)]
     encryption: Encryption,
+    #[serde(default)]
+    spaces: Vec<Space>,
     /// Compteur des messages reçus ou envoyés (voir `Room::recent`).
     #[serde(default)]
     activity_seq: u64,
@@ -240,6 +298,7 @@ impl Engine {
             activity_seq: 0,
             notice: String::new(),
             encryption: Encryption::Unknown,
+            spaces: Vec::new(),
             next_event: 1,
             minute: 9 * 60,
             revision: 0,
@@ -353,6 +412,7 @@ impl Engine {
                 unread_threads: r.unread_threads(),
                 activity: r.activity,
                 recent: r.recent,
+                mentions: r.unread_mentions(),
             })
             .collect()
     }
@@ -383,6 +443,10 @@ impl Engine {
             minute: self.minute,
             pending: false,
             stamp: now_secs(),
+            edited: false,
+            redacted: false,
+            mention: false,
+            reactions: Vec::new(),
         };
         self.activity_seq += 1;
         let seq = self.activity_seq;
@@ -516,6 +580,152 @@ impl Engine {
         }
         self.revision += 1;
         Ok(())
+    }
+
+    /// Texte modifié par son auteur. Faux si le message n'est pas connu.
+    pub fn edit(&mut self, room: &RoomId, id: &EventId, body: &str) -> bool {
+        let Ok(room) = self.room_mut(room) else {
+            return false;
+        };
+        let Some(message) = room.find_mut(id) else {
+            return false;
+        };
+        if message.body == body && message.edited {
+            return true;
+        }
+        message.body = body.to_owned();
+        message.edited = true;
+        self.revision += 1;
+        true
+    }
+
+    /// Ajoute une réaction (ignorée si déjà connue ou si le message est absent).
+    pub fn react(
+        &mut self,
+        room: &RoomId,
+        target: &EventId,
+        key: &str,
+        sender: UserId,
+        reaction: EventId,
+    ) {
+        let Ok(room) = self.room_mut(room) else {
+            return;
+        };
+        let Some(message) = room.find_mut(target) else {
+            return;
+        };
+        if message
+            .reactions
+            .iter()
+            .any(|r| r.by.iter().any(|(_, id)| *id == reaction))
+        {
+            return;
+        }
+        match message.reactions.iter_mut().find(|r| r.key == key) {
+            Some(r) => r.by.push((sender, reaction)),
+            None => message.reactions.push(Reaction {
+                key: key.to_owned(),
+                by: vec![(sender, reaction)],
+            }),
+        }
+        self.revision += 1;
+    }
+
+    /// Suppression : d'un message (son texte disparaît) ou d'une réaction.
+    pub fn redact(&mut self, room: &RoomId, id: &EventId) {
+        let Ok(room) = self.room_mut(room) else {
+            return;
+        };
+        let mut changed = false;
+        for message in room.messages_mut() {
+            if &message.id == id && !message.redacted {
+                message.redacted = true;
+                message.body = "Message supprimé".to_owned();
+                message.reactions.clear();
+                changed = true;
+            }
+            for reaction in &mut message.reactions {
+                let before = reaction.by.len();
+                reaction.by.retain(|(_, r)| r != id);
+                changed |= reaction.by.len() != before;
+            }
+            message.reactions.retain(|r| !r.by.is_empty());
+        }
+        if changed {
+            self.revision += 1;
+        }
+    }
+
+    /// Positions de lecture venues du serveur (accusés de lecture, partagés
+    /// avec les autres clients). `main` : dernier message lu de la conversation ;
+    /// `threads` : dernier lu de chaque fil. Au chargement (`initial`), ce qui
+    /// n'a pas d'accusé connu est considéré comme lu.
+    pub fn apply_receipts(
+        &mut self,
+        room_id: &RoomId,
+        main: Option<&EventId>,
+        threads: &[(EventId, Option<EventId>)],
+        initial: bool,
+    ) {
+        let found_main =
+            main.is_some_and(|id| self.mark_read(&Target::Room(room_id.clone()), id).is_ok());
+        if initial
+            && !found_main
+            && let Ok(room) = self.room_mut(room_id)
+        {
+            room.read_main = room.main.len();
+        }
+        for (root, last) in threads {
+            let target = Target::Thread(room_id.clone(), root.clone());
+            let found = last
+                .as_ref()
+                .is_some_and(|id| self.mark_read(&target, id).is_ok());
+            if initial
+                && !found
+                && let Ok(room) = self.room_mut(room_id)
+            {
+                let len = room.thread(root).len();
+                room.read_threads.insert(root.clone(), len);
+            }
+        }
+        self.revision += 1;
+    }
+
+    pub fn spaces(&self) -> &[Space] {
+        &self.spaces
+    }
+
+    pub fn upsert_space(&mut self, id: RoomId, name: &str, children: Vec<RoomId>) {
+        let space = Space {
+            id: id.clone(),
+            name: name.to_owned(),
+            children,
+        };
+        match self.spaces.iter_mut().find(|s| s.id == id) {
+            Some(existing) if *existing == space => return,
+            Some(existing) => *existing = space,
+            None => self.spaces.push(space),
+        }
+        self.spaces.sort_by_key(|s| s.name.to_lowercase());
+        self.revision += 1;
+    }
+
+    /// Salons d'un espace, sous-espaces compris.
+    pub fn space_rooms(&self, space: &RoomId) -> std::collections::HashSet<RoomId> {
+        let mut rooms = std::collections::HashSet::new();
+        let mut seen = std::collections::HashSet::new();
+        let mut todo = vec![space.clone()];
+        while let Some(id) = todo.pop() {
+            if !seen.insert(id.clone()) {
+                continue;
+            }
+            if let Some(s) = self.spaces.iter().find(|s| s.id == id) {
+                todo.extend(s.children.iter().cloned());
+            } else {
+                rooms.insert(id);
+            }
+        }
+        rooms
     }
 
     /// Tout le salon est lu (historique chargé au démarrage).
@@ -691,6 +901,10 @@ mod tests {
             minute: 600,
             pending: false,
             stamp: 0,
+            edited: false,
+            redacted: false,
+            mention: false,
+            reactions: Vec::new(),
         };
         let bob = UserId("@bob:test".into());
         e.receive_event(&room, msg("$a", &bob, "racine"), None)
@@ -740,5 +954,82 @@ mod tests {
         let before = serde_json::to_string(&e).unwrap();
         e.apply(&command).unwrap();
         assert_eq!(serde_json::to_string(&e).unwrap(), before);
+    }
+
+    #[test]
+    fn modifications_reactions_suppressions_mentions() {
+        let me = UserId("@moi:test".into());
+        let mut e = Engine::new(me.clone(), "Moi");
+        let room = RoomId("!r:test".into());
+        e.upsert_room(room.clone(), "Salon", "");
+        let bob = UserId("@bob:test".into());
+        let mut m = Message {
+            id: EventId("$a".into()),
+            sender: bob.clone(),
+            body: "salut".into(),
+            minute: 0,
+            pending: false,
+            stamp: 0,
+            edited: false,
+            redacted: false,
+            mention: true,
+            reactions: Vec::new(),
+        };
+        e.receive_event(&room, m.clone(), None).unwrap();
+        assert_eq!(e.rooms()[0].mentions, 1);
+        assert!(e.edit(&room, &EventId("$a".into()), "salut à tous"));
+        let msg = &e.room(&room).unwrap().main()[0];
+        assert!(msg.edited && msg.body == "salut à tous");
+
+        e.react(
+            &room,
+            &EventId("$a".into()),
+            "👍",
+            bob.clone(),
+            EventId("$r1".into()),
+        );
+        e.react(
+            &room,
+            &EventId("$a".into()),
+            "👍",
+            me.clone(),
+            EventId("$r2".into()),
+        );
+        e.react(
+            &room,
+            &EventId("$a".into()),
+            "👍",
+            me.clone(),
+            EventId("$r2".into()),
+        );
+        assert_eq!(e.room(&room).unwrap().main()[0].reactions[0].by.len(), 2);
+        e.redact(&room, &EventId("$r1".into()));
+        assert_eq!(e.room(&room).unwrap().main()[0].reactions[0].by.len(), 1);
+
+        // Accusé de lecture venu d'un autre client : la mention est lue.
+        e.apply_receipts(&room, Some(&EventId("$a".into())), &[], false);
+        assert_eq!(e.rooms()[0].mentions, 0);
+
+        m.id = EventId("$b".into());
+        m.mention = false;
+        e.receive_event(&room, m, None).unwrap();
+        e.redact(&room, &EventId("$b".into()));
+        let msg = &e.room(&room).unwrap().main()[1];
+        assert!(msg.redacted && msg.reactions.is_empty());
+        // Sans accusé connu au chargement : tout est lu.
+        e.apply_receipts(&room, None, &[], true);
+        assert_eq!(e.rooms()[0].unread_main, 0);
+    }
+
+    #[test]
+    fn salons_d_un_espace_et_de_ses_sous_espaces() {
+        let mut e = Engine::new(UserId("@moi:test".into()), "Moi");
+        let id = |s: &str| RoomId(s.into());
+        e.upsert_space(id("!esp"), "Équipe", vec![id("!a"), id("!sous")]);
+        e.upsert_space(id("!sous"), "Projet", vec![id("!b"), id("!esp")]);
+        let rooms = e.space_rooms(&id("!esp"));
+        assert!(rooms.contains(&id("!a")) && rooms.contains(&id("!b")));
+        assert_eq!(rooms.len(), 2);
+        assert_eq!(e.spaces()[0].name, "Projet");
     }
 }
