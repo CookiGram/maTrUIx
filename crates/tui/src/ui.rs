@@ -1,25 +1,47 @@
-//! Rendu. N'écrit rien de plus que l'état : ni horloge ni animation, pour que
-//! Rex ne signale du contenu « non vu » que lorsqu'il y a vraiment du nouveau.
+//! Cadre de l'écran (liste des conversations, conversation, champ de rédaction,
+//! raccourcis) et outils communs aux styles de conversation.
+//!
+//! N'écrit rien de plus que l'état : ni horloge ni animation, pour que Rex ne
+//! signale du contenu « non vu » que lorsqu'il y a vraiment du nouveau.
 
-use engine::{Message, Room, Target, UserId};
+use engine::{Target, UserId};
 use ratatui::Frame;
-use ratatui::layout::{Constraint, Layout};
+use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Paragraph};
+use ratatui::widgets::{Block, BorderType, Paragraph};
+use ratatui_image::Image;
 
-use crate::app::{App, Focus, LineKind, RoomUi};
+use crate::app::{App, Focus, LineKind, TimelineStyle};
+use crate::avatars::{AvatarSize, room_key};
+use crate::cards;
+
+pub mod theme {
+    use ratatui::style::Color;
+
+    pub const ACCENT: Color = Color::Rgb(90, 180, 220);
+    pub const UNREAD: Color = Color::Rgb(240, 190, 60);
+    pub const DRAFT: Color = Color::Rgb(200, 130, 220);
+    pub const DIM: Color = Color::Rgb(125, 131, 145);
+    pub const BORDER: Color = Color::Rgb(72, 78, 94);
+    pub const OWN_BORDER: Color = Color::Rgb(130, 105, 170);
+    pub const CARD_BG: Color = Color::Rgb(33, 37, 46);
+    pub const CARD_BG_SEL: Color = Color::Rgb(44, 52, 68);
+    pub const THREAD_BG: Color = Color::Rgb(27, 31, 40);
+    pub const PANEL_SEL: Color = Color::Rgb(38, 48, 66);
+    pub const KEY_BG: Color = Color::Rgb(58, 62, 76);
+}
 
 const PALETTE: [Color; 6] = [
-    Color::Rgb(64, 120, 200),
-    Color::Rgb(200, 90, 70),
-    Color::Rgb(70, 160, 100),
-    Color::Rgb(170, 100, 190),
-    Color::Rgb(210, 150, 40),
-    Color::Rgb(60, 160, 170),
+    Color::Rgb(100, 150, 230),
+    Color::Rgb(230, 120, 100),
+    Color::Rgb(100, 190, 130),
+    Color::Rgb(190, 130, 220),
+    Color::Rgb(230, 175, 70),
+    Color::Rgb(90, 190, 200),
 ];
 
-fn color_of(user: &UserId) -> Color {
+pub fn color_of(user: &UserId) -> Color {
     let hash = user
         .0
         .bytes()
@@ -27,15 +49,8 @@ fn color_of(user: &UserId) -> Color {
     PALETTE[hash as usize % PALETTE.len()]
 }
 
-fn initials(name: &str) -> String {
-    let mut letters = name.split_whitespace().filter_map(|w| w.chars().next());
-    let first = letters.next().unwrap_or('?');
-    let second = letters.next().unwrap_or(' ');
-    format!("{first}{second}").to_uppercase()
-}
-
 /// Coupe le texte en lignes d'au plus `width` caractères, aux espaces si possible.
-fn wrap(text: &str, width: usize) -> Vec<String> {
+pub fn wrap(text: &str, width: usize) -> Vec<String> {
     let width = width.max(8);
     let mut lines = Vec::new();
     let mut current = String::new();
@@ -61,7 +76,7 @@ fn wrap(text: &str, width: usize) -> Vec<String> {
     lines
 }
 
-fn truncate(text: &str, width: usize) -> String {
+pub fn truncate(text: &str, width: usize) -> String {
     if text.chars().count() <= width {
         text.to_owned()
     } else {
@@ -71,266 +86,213 @@ fn truncate(text: &str, width: usize) -> String {
     }
 }
 
-fn plural(n: usize, one: &str, many: &str) -> String {
+pub fn pad_to(text: &str, width: usize) -> String {
+    let count = text.chars().count();
+    format!("{text}{}", " ".repeat(width.saturating_sub(count)))
+}
+
+pub fn plural(n: usize, one: &str, many: &str) -> String {
     format!("{n} {}", if n > 1 { many } else { one })
 }
 
-struct Timeline {
-    lines: Vec<Line<'static>>,
-    kinds: Vec<LineKind>,
-    header_line: Vec<usize>,
+/// Ligne de séparation centrée : `──── texte ────`.
+pub fn separator(label: &str, width: usize, color: Color) -> Line<'static> {
+    let label = format!(" {label} ");
+    let side = width.saturating_sub(label.chars().count() + 2) / 2;
+    Line::from(vec![
+        Span::styled(
+            format!(" {}", "─".repeat(side)),
+            Style::new().fg(theme::BORDER),
+        ),
+        Span::styled(label, Style::new().fg(color).add_modifier(Modifier::BOLD)),
+        Span::styled("─".repeat(side), Style::new().fg(theme::BORDER)),
+    ])
+}
+
+/// Un avatar à placer : ligne de la conversation, colonne, image.
+#[derive(Debug)]
+pub struct AvatarSlot {
+    pub line: usize,
+    pub col: u16,
+    pub key: String,
+    pub size: AvatarSize,
+}
+
+/// Conversation mise en lignes par un style.
+#[derive(Debug, Default)]
+pub struct Timeline {
+    pub lines: Vec<Line<'static>>,
+    pub kinds: Vec<LineKind>,
+    /// Première ligne de chaque message principal.
+    pub header_line: Vec<usize>,
     /// Dernière ligne à garder visible quand le message est sélectionné (sans les réponses).
-    block_end: Vec<usize>,
-    composer_line: Option<usize>,
+    pub block_end: Vec<usize>,
+    pub composer_line: Option<usize>,
+    pub avatars: Vec<AvatarSlot>,
 }
 
 impl Timeline {
-    fn push(&mut self, kind: LineKind, line: Line<'static>) {
+    pub fn push(&mut self, kind: LineKind, line: Line<'static>) {
         self.lines.push(line);
         self.kinds.push(kind);
     }
-}
 
-fn author_line(
-    app: &App,
-    message: &Message,
-    prefix: Vec<Span<'static>>,
-    unread: bool,
-) -> Line<'static> {
-    let name = app.engine.display_name(&message.sender).to_owned();
-    let color = color_of(&message.sender);
-    let mut spans = prefix;
-    spans.push(Span::styled(
-        format!(" {} ", initials(&name)),
-        Style::new()
-            .bg(color)
-            .fg(Color::Black)
-            .add_modifier(Modifier::BOLD),
-    ));
-    spans.push(Span::raw(" "));
-    spans.push(Span::styled(
-        name,
-        Style::new().fg(color).add_modifier(Modifier::BOLD),
-    ));
-    spans.push(Span::styled(
-        format!("  {}", message.time_label()),
-        Style::new().fg(Color::DarkGray),
-    ));
-    if unread {
-        spans.push(Span::styled("  ● nouveau", Style::new().fg(Color::Yellow)));
+    pub fn avatar(&mut self, line: usize, col: u16, key: String, size: AvatarSize) {
+        self.avatars.push(AvatarSlot {
+            line,
+            col,
+            key,
+            size,
+        });
     }
-    Line::from(spans)
 }
 
-fn composer_spans(text: &str) -> Vec<Span<'static>> {
-    vec![
-        Span::styled("✎ ", Style::new().fg(Color::Cyan)),
-        Span::raw(text.to_owned()),
-        Span::styled("▏", Style::new().fg(Color::Cyan)),
-    ]
+fn render_avatar(frame: &mut Frame, app: &App, key: &str, size: AvatarSize, x: u16, y: u16) {
+    if let Some(protocol) = app.avatars.get(key, size) {
+        let (w, h) = size.cells();
+        frame.render_widget(Image::new(protocol), Rect::new(x, y, w, h));
+    }
 }
 
-fn build(app: &App, room: &Room, ui: &RoomUi, width: usize) -> Timeline {
-    let mut t = Timeline {
-        lines: Vec::new(),
-        kinds: Vec::new(),
-        header_line: Vec::new(),
-        block_end: Vec::new(),
-        composer_line: None,
-    };
-    let body_width = width.saturating_sub(6);
-    let dim = Style::new().fg(Color::DarkGray);
-
-    for (i, message) in room.main().iter().enumerate() {
-        let selected = i == ui.selected;
-        let marker = if selected && app.focus == Focus::Timeline {
-            Span::styled("▌", Style::new().fg(Color::Cyan))
-        } else if selected {
-            Span::styled("▌", dim)
+fn panel(title: String, focused: bool) -> Block<'static> {
+    Block::bordered()
+        .border_type(BorderType::Rounded)
+        .border_style(Style::new().fg(if focused {
+            theme::ACCENT
         } else {
-            Span::raw(" ")
+            theme::BORDER
+        }))
+        .title(Span::styled(
+            title,
+            Style::new().add_modifier(Modifier::BOLD),
+        ))
+}
+
+fn draw_rooms(frame: &mut Frame, app: &App, area: Rect) -> Rect {
+    let block = panel(" Conversations ".into(), app.focus == Focus::Rooms);
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    let width = usize::from(inner.width);
+    for (i, summary) in app.engine.rooms().into_iter().enumerate() {
+        let y = inner.y + (i as u16) * 3;
+        if y + 1 >= inner.bottom() {
+            break;
+        }
+        let current = i == app.current;
+        let bg = if current {
+            theme::PANEL_SEL
+        } else {
+            Color::Reset
         };
-        t.header_line.push(t.lines.len());
-        t.push(
-            LineKind::Header(i),
-            author_line(
-                app,
-                message,
-                vec![marker.clone()],
-                !room.is_main_read(i) || ui.fresh.contains(&message.id),
-            ),
+        let unread = summary.unread_main > 0 || summary.unread_threads > 0;
+        let mut name_style = Style::new().bg(bg);
+        if unread || current {
+            name_style = name_style.add_modifier(Modifier::BOLD);
+        }
+        let mut pills = Vec::new();
+        if summary.unread_main > 0 {
+            pills.push(Span::styled(
+                format!(" {} ", summary.unread_main),
+                Style::new()
+                    .bg(theme::UNREAD)
+                    .fg(Color::Black)
+                    .add_modifier(Modifier::BOLD),
+            ));
+        }
+        if summary.unread_threads > 0 {
+            if !pills.is_empty() {
+                pills.push(Span::styled(" ", Style::new().bg(bg)));
+            }
+            pills.push(Span::styled(
+                format!(" ↳{} ", summary.unread_threads),
+                Style::new()
+                    .bg(theme::ACCENT)
+                    .fg(Color::Black)
+                    .add_modifier(Modifier::BOLD),
+            ));
+        }
+        let pills_width = Line::from(pills.clone()).width();
+        let name = truncate(&summary.name, width.saturating_sub(6 + pills_width + 1));
+        let mut first = vec![
+            Span::styled("      ", Style::new().bg(bg)),
+            Span::styled(name, name_style),
+        ];
+        let used = Line::from(first.clone()).width() + pills_width;
+        first.push(Span::styled(
+            " ".repeat(width.saturating_sub(used)),
+            Style::new().bg(bg),
+        ));
+        first.extend(pills);
+
+        let preview = app
+            .engine
+            .room(&summary.id)
+            .and_then(|r| r.main().last())
+            .map(|m| {
+                let name = app.engine.display_name(&m.sender);
+                let who = name.split_whitespace().next().unwrap_or(name).to_owned();
+                format!("{who} : {}", m.body)
+            })
+            .unwrap_or_default();
+        let preview = pad_to(
+            &truncate(&preview, width.saturating_sub(6)),
+            width.saturating_sub(6),
         );
-        for chunk in wrap(&message.body, body_width) {
-            t.push(
-                LineKind::Body(i),
-                Line::from(vec![marker.clone(), Span::raw(format!("     {chunk}"))]),
-            );
-        }
-
-        let replies = room.thread(&message.id);
-        let thread_target = Target::Thread(room.id.clone(), message.id.clone());
-        let composing = app.composer.as_ref() == Some(&thread_target);
-        let draft = app.engine.draft(&thread_target);
-        if !replies.is_empty() || composing {
-            let unread = room.unread_in_thread(&message.id);
-            let expanded = ui.expanded.contains(&message.id) || composing;
-            let mut summary = vec![
-                marker.clone(),
-                Span::styled(
-                    format!("     ↳ {}", plural(replies.len(), "réponse", "réponses")),
-                    Style::new().fg(Color::Cyan),
-                ),
-            ];
-            if unread > 0 {
-                summary.push(Span::styled(
-                    format!(" · {}", plural(unread, "nouvelle", "nouvelles")),
-                    Style::new().fg(Color::Yellow).add_modifier(Modifier::BOLD),
-                ));
-            }
-            if !draft.is_empty() && !composing {
-                summary.push(Span::styled(
-                    " · brouillon",
-                    Style::new().fg(Color::Magenta),
-                ));
-            }
-            if selected {
-                let hint = if expanded {
-                    "  (Entrée replier · r répondre)"
-                } else {
-                    "  (Entrée déplier · r répondre)"
-                };
-                summary.push(Span::styled(hint, dim));
-            }
-            t.push(LineKind::Summary(i), Line::from(summary));
-            t.block_end.push(t.lines.len() - 1);
-
-            if expanded {
-                for (r, reply) in replies.iter().enumerate() {
-                    let unread =
-                        !room.is_reply_read(&message.id, r) || ui.fresh.contains(&reply.id);
-                    let bar = Span::styled("     │ ", Style::new().fg(Color::Cyan));
-                    t.push(
-                        LineKind::Reply(i, r),
-                        author_line(app, reply, vec![Span::raw(" "), bar.clone()], unread),
-                    );
-                    for chunk in wrap(&reply.body, width.saturating_sub(13)) {
-                        t.push(
-                            LineKind::ReplyBody(i, r),
-                            Line::from(vec![
-                                Span::raw(" "),
-                                bar.clone(),
-                                Span::raw(format!("     {chunk}")),
-                            ]),
-                        );
-                    }
-                }
-                if composing {
-                    let mut spans = vec![
-                        Span::raw(" "),
-                        Span::styled("     │ ", Style::new().fg(Color::Cyan)),
-                    ];
-                    spans.extend(composer_spans(draft));
-                    t.composer_line = Some(t.lines.len());
-                    t.push(LineKind::Composer, Line::from(spans));
-                }
-            } else if let Some(last) = replies.last() {
-                let name = app.engine.display_name(&last.sender).to_owned();
-                let preview = truncate(
-                    &format!("{name} : {}", last.body),
-                    body_width.saturating_sub(4),
-                );
-                t.push(
-                    LineKind::Preview(i),
-                    Line::from(vec![
-                        Span::raw(" "),
-                        Span::styled(format!("       {preview}"), dim),
-                    ]),
-                );
-            }
-        } else {
-            t.block_end.push(t.lines.len() - 1);
-        }
-        t.push(LineKind::Blank(i), Line::raw(""));
-    }
-
-    let room_target = Target::Room(room.id.clone());
-    let draft = app.engine.draft(&room_target);
-    if app.composer.as_ref() == Some(&room_target) {
-        t.composer_line = Some(t.lines.len());
-        t.push(LineKind::Composer, Line::from(composer_spans(draft)));
-    } else if !draft.is_empty() {
-        t.push(
-            LineKind::Draft,
-            Line::from(Span::styled(
-                format!("✎ brouillon : {}", truncate(draft, body_width)),
-                Style::new().fg(Color::Magenta),
-            )),
+        let second = Line::from(vec![
+            Span::styled("      ", Style::new().bg(bg)),
+            Span::styled(preview, Style::new().fg(theme::DIM).bg(bg)),
+        ]);
+        frame.render_widget(
+            Paragraph::new(vec![Line::from(first), second]),
+            Rect::new(inner.x, y, inner.width, 2),
+        );
+        render_avatar(
+            frame,
+            app,
+            &room_key(&summary.id),
+            AvatarSize::Large,
+            inner.x + 1,
+            y,
         );
     }
-    t
+    inner
+}
+
+fn key_hints(pairs: &[(&str, &str)]) -> Vec<Span<'static>> {
+    let mut spans = Vec::new();
+    for (key, label) in pairs {
+        spans.push(Span::styled(
+            format!(" {key} "),
+            Style::new().bg(theme::KEY_BG).fg(Color::White),
+        ));
+        spans.push(Span::styled(
+            format!(" {label}  "),
+            Style::new().fg(theme::DIM),
+        ));
+    }
+    spans
 }
 
 pub fn draw(frame: &mut Frame, app: &mut App) {
     let [main, footer] =
-        Layout::vertical([Constraint::Min(3), Constraint::Length(1)]).areas(frame.area());
+        Layout::vertical([Constraint::Min(5), Constraint::Length(1)]).areas(frame.area());
     let [left, right] =
-        Layout::horizontal([Constraint::Length(34), Constraint::Min(30)]).areas(main);
-    let focus_style = |focused: bool| {
-        if focused {
-            Style::new().fg(Color::Cyan)
-        } else {
-            Style::new().fg(Color::DarkGray)
-        }
-    };
+        Layout::horizontal([Constraint::Length(36), Constraint::Min(30)]).areas(main);
+    let [timeline_area, composer_area] =
+        Layout::vertical([Constraint::Min(3), Constraint::Length(3)]).areas(right);
 
-    // Liste des conversations.
-    let rooms_block = Block::bordered()
-        .title(" Conversations ")
-        .border_style(focus_style(app.focus == Focus::Rooms));
-    let rooms_inner = rooms_block.inner(left);
-    let room_lines: Vec<Line> = app
-        .engine
-        .rooms()
-        .into_iter()
-        .enumerate()
-        .map(|(i, r)| {
-            let unread = r.unread_main > 0 || r.unread_threads > 0;
-            let mut style = Style::new();
-            if unread {
-                style = style.add_modifier(Modifier::BOLD);
-            }
-            if i == app.current {
-                style = style.bg(Color::Rgb(40, 50, 70));
-            }
-            let mut spans = vec![Span::styled(truncate(&r.name, 22), style)];
-            if r.unread_main > 0 {
-                spans.push(Span::styled(
-                    format!(" {}", r.unread_main),
-                    Style::new().fg(Color::Yellow),
-                ));
-            }
-            if r.unread_threads > 0 {
-                spans.push(Span::styled(
-                    format!(" ↳{}", r.unread_threads),
-                    Style::new().fg(Color::Cyan),
-                ));
-            }
-            Line::from(spans)
-        })
-        .collect();
-    frame.render_widget(rooms_block, left);
-    frame.render_widget(Paragraph::new(room_lines), rooms_inner);
+    let rooms_inner = draw_rooms(frame, app, left);
 
     // Conversation affichée.
     let room_id = app.room_id().clone();
     let room = app.engine.room(&room_id).expect("salon connu");
     let ui = app.room_ui();
-    let block = Block::bordered()
-        .title(format!(" {} ", room.name))
-        .border_style(focus_style(app.focus == Focus::Timeline));
-    let inner = block.inner(right);
+    let block = panel(format!(" {} ", room.name), app.focus == Focus::Timeline);
+    let inner = block.inner(timeline_area);
     let height = usize::from(inner.height);
-    let t = build(app, room, ui, usize::from(inner.width));
+    let t = match app.style {
+        TimelineStyle::Cards => cards::build(app, room, ui, usize::from(inner.width)),
+    };
 
     let mut scroll = ui.scroll;
     if let Some((kind, delta)) = ui.anchor
@@ -339,11 +301,11 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         scroll = p + delta;
     }
     if let Some(i) = ui.scroll_to.filter(|&i| i < t.header_line.len()) {
-        scroll = t.header_line[i];
+        scroll = t.header_line[i].saturating_sub(1);
     } else if ui.follow && !t.header_line.is_empty() {
         let sel = ui.selected.min(t.header_line.len() - 1);
         let (top, bottom) = match t.composer_line {
-            Some(c) => (c, c),
+            Some(c) => (c.saturating_sub(1), c + 1),
             None => (t.header_line[sel], t.block_end[sel]),
         };
         if top < scroll {
@@ -373,10 +335,10 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         block = block.title_top(
             Line::styled(
                 format!(
-                    " ↑ {} plus haut (n) ",
+                    " ↑ {} plus haut · n ",
                     plural(threads_above, "fil actif", "fils actifs")
                 ),
-                Style::new().fg(Color::Yellow),
+                Style::new().fg(theme::UNREAD),
             )
             .right_aligned(),
         );
@@ -388,39 +350,98 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
                     " {} ↓ ",
                     plural(new_below, "nouveau message", "nouveaux messages")
                 ),
-                Style::new().fg(Color::Yellow),
+                Style::new().fg(theme::UNREAD),
             )
             .right_aligned(),
         );
     }
-
     let end = (scroll + height).min(t.lines.len());
     let visible = t.lines[scroll.min(end)..end].to_vec();
-    frame.render_widget(block, right);
+    frame.render_widget(block, timeline_area);
     frame.render_widget(Paragraph::new(visible), inner);
 
-    // Pied de page : raccourcis visibles à l'écran.
-    let help = if app.composer.is_some() {
-        "Entrée envoyer · Échap fermer (brouillon gardé)"
+    // Avatars entièrement visibles seulement.
+    for slot in &t.avatars {
+        let (_, h) = slot.size.cells();
+        if slot.line >= scroll && slot.line + usize::from(h) <= scroll + height {
+            let y = inner.y + (slot.line - scroll) as u16;
+            render_avatar(frame, app, &slot.key, slot.size, inner.x + slot.col, y);
+        }
+    }
+
+    // Champ de rédaction du salon, toujours visible en bas.
+    let room_target = Target::Room(room_id.clone());
+    let composing_room = app.composer.as_ref() == Some(&room_target);
+    let draft = app.engine.draft(&room_target).to_owned();
+    let composer_block = Block::bordered()
+        .border_type(BorderType::Rounded)
+        .border_style(Style::new().fg(if composing_room {
+            theme::ACCENT
+        } else {
+            theme::BORDER
+        }))
+        .title(Span::styled(
+            format!(" Écrire dans « {} » ", room.name),
+            Style::new().fg(theme::DIM),
+        ));
+    let composer_inner = composer_block.inner(composer_area);
+    let composer_line = if composing_room {
+        Line::from(vec![
+            Span::raw(draft),
+            Span::styled("▏", Style::new().fg(theme::ACCENT)),
+        ])
+    } else if !draft.is_empty() {
+        Line::from(vec![
+            Span::styled("brouillon : ", Style::new().fg(theme::DRAFT)),
+            Span::raw(truncate(
+                &draft,
+                usize::from(composer_inner.width).saturating_sub(30),
+            )),
+            Span::styled("  · i pour reprendre", Style::new().fg(theme::DIM)),
+        ])
+    } else {
+        Line::styled(
+            "i pour écrire un message · r pour répondre dans un fil",
+            Style::new().fg(theme::DIM),
+        )
+    };
+    frame.render_widget(composer_block, composer_area);
+    frame.render_widget(Paragraph::new(composer_line), composer_inner);
+
+    // Raccourcis visibles à l'écran.
+    let hints: &[(&str, &str)] = if app.composer.is_some() {
+        &[("Entrée", "envoyer"), ("Échap", "fermer, brouillon gardé")]
     } else {
         match app.focus {
-            Focus::Rooms => {
-                "↑↓ salon · Tab/Entrée conversation · o onglet Rex · q quitter · F5/F6 démo"
-            }
-            Focus::Timeline => {
-                "↑↓ message · Entrée déplier · r répondre · i écrire · n fil non lu · b retour · o/O onglet Rex · Tab · q · F5/F6 démo"
-            }
+            Focus::Rooms => &[
+                ("↑↓", "salon"),
+                ("Entrée", "ouvrir"),
+                ("o", "onglet Rex"),
+                ("q", "quitter"),
+                ("F5 F6", "démo"),
+            ],
+            Focus::Timeline => &[
+                ("↑↓", "message"),
+                ("Entrée", "fil"),
+                ("r", "répondre"),
+                ("i", "écrire"),
+                ("n", "fil non lu"),
+                ("b", "retour"),
+                ("o O", "onglet Rex"),
+                ("Tab", "salons"),
+                ("F5 F6", "démo"),
+            ],
         }
     };
-    let footer_line = if app.status.is_empty() {
-        Line::styled(help, Style::new().fg(Color::DarkGray))
-    } else {
-        Line::from(vec![
-            Span::styled(app.status.clone(), Style::new().fg(Color::Green)),
-            Span::styled(format!("  ·  {help}"), Style::new().fg(Color::DarkGray)),
-        ])
-    };
-    frame.render_widget(Paragraph::new(footer_line), footer);
+    let mut footer_spans = Vec::new();
+    if !app.status.is_empty() {
+        footer_spans.push(Span::styled(
+            format!(" {}  ", app.status),
+            Style::new().fg(Color::Rgb(120, 210, 140)),
+        ));
+    }
+    footer_spans.extend(key_hints(hints));
+    frame.render_widget(Paragraph::new(Line::from(footer_spans)), footer);
 
     // Mémorise la géométrie et la position (ancrée sur la ligne du haut).
     let anchor = t.kinds.get(scroll).map(|&kind| {

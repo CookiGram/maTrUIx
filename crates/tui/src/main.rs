@@ -4,6 +4,8 @@
 //! Usage : `tui [--open <adresse>]`, par exemple `--open 'room/!salon-a:fictif'`.
 
 mod app;
+mod avatars;
+mod cards;
 mod ui;
 
 use std::io::stdout;
@@ -15,14 +17,17 @@ use ratatui::crossterm::event::{
     KeyModifiers, MouseButton, MouseEventKind,
 };
 use ratatui::crossterm::execute;
+use ratatui_image::picker::Picker;
 
 use app::{App, Focus};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let open = parse_args(std::env::args().skip(1))?;
-    let mut app = App::new(open);
 
     let mut terminal = ratatui::init();
+    // Détecte le protocole d'image du terminal (kitty dans Rex), sinon demi-blocs.
+    let picker = Picker::from_query_stdio().unwrap_or_else(|_| Picker::halfblocks());
+    let mut app = App::new(open, avatars::Avatars::load(&picker));
     execute!(stdout(), EnableMouseCapture)?;
     let result = run(&mut terminal, &mut app);
     let _ = execute!(stdout(), DisableMouseCapture);

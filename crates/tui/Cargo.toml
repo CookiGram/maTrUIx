@@ -10,3 +10,5 @@ publish.workspace = true
 engine.workspace = true
 rex-adapter.workspace = true
 ratatui.workspace = true
+ratatui-image.workspace = true
+image.workspace = true

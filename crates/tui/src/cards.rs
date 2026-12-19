@@ -1,0 +1,329 @@
+//! Style « cartes » (A) : chaque message dans une carte arrondie, avatar à
+//! gauche, heure à droite ; les fils sous la carte, sur un rail coloré.
+
+use engine::{Message, Room, Target};
+use ratatui::style::{Modifier, Style};
+use ratatui::text::{Line, Span};
+
+use crate::app::{App, Focus, LineKind, RoomUi};
+use crate::avatars::{AvatarSize, user_key};
+use crate::ui::{Timeline, color_of, pad_to, plural, separator, theme, truncate, wrap};
+
+/// Colonnes avant la carte : marqueur de sélection, avatar (4), espace.
+const CARD_X: usize = 6;
+/// Colonnes avant le contenu d'un fil : retrait + rail.
+const RAIL_X: usize = 7;
+
+pub fn build(app: &App, room: &Room, ui: &RoomUi, width: usize) -> Timeline {
+    let mut t = Timeline::default();
+    let card_max = width.saturating_sub(CARD_X + 1).max(12);
+    let text_max = card_max - 4;
+    let main = room.main();
+    let first_unread =
+        (0..main.len()).find(|&i| !room.is_main_read(i) || ui.fresh.contains(&main[i].id));
+
+    t.push(
+        LineKind::Separator(0),
+        separator("Aujourd'hui", width, theme::DIM),
+    );
+
+    for (i, message) in main.iter().enumerate() {
+        let selected = i == ui.selected;
+        let focused = selected && app.focus == Focus::Timeline;
+        let is_new = !room.is_main_read(i) || ui.fresh.contains(&message.id);
+        if Some(i) == first_unread {
+            t.push(
+                LineKind::Separator(i + 1),
+                separator("nouveaux", width, theme::UNREAD),
+            );
+        }
+        let previous = i.checked_sub(1).map(|p| &main[p]);
+        let continuation = Some(i) != first_unread
+            && previous.is_some_and(|p| {
+                p.sender == message.sender
+                    && message.minute.saturating_sub(p.minute) <= 5
+                    && room.thread(&p.id).is_empty()
+            });
+
+        let marker = if focused {
+            Span::styled("▌", Style::new().fg(theme::ACCENT))
+        } else if selected {
+            Span::styled("▌", Style::new().fg(theme::BORDER))
+        } else {
+            Span::raw(" ")
+        };
+
+        if !continuation {
+            if i > 0 {
+                t.push(LineKind::Blank(i), Line::raw(""));
+            }
+            t.header_line.push(t.lines.len());
+            t.avatar(
+                t.lines.len(),
+                1,
+                user_key(&message.sender),
+                AvatarSize::Large,
+            );
+            t.push(
+                LineKind::Header(i),
+                header(app, message, marker.clone(), is_new, width),
+            );
+        } else {
+            t.header_line.push(t.lines.len());
+        }
+
+        // La carte.
+        let mine = &message.sender == app.engine.me();
+        let border = Style::new().fg(if focused {
+            theme::ACCENT
+        } else if mine {
+            theme::OWN_BORDER
+        } else {
+            theme::BORDER
+        });
+        let fill = Style::new().bg(if selected {
+            theme::CARD_BG_SEL
+        } else {
+            theme::CARD_BG
+        });
+        let body = wrap(&message.body, text_max);
+        let inner = body
+            .iter()
+            .map(|l| l.chars().count())
+            .max()
+            .unwrap_or(0)
+            .max(8);
+        let lead = vec![marker.clone(), Span::raw(" ".repeat(CARD_X - 1))];
+        let top_kind = if continuation {
+            LineKind::Header(i)
+        } else {
+            LineKind::Body(i)
+        };
+        let mut top = lead.clone();
+        top.push(Span::styled(format!("╭{}╮", "─".repeat(inner + 2)), border));
+        if continuation && is_new {
+            top.push(Span::styled(" ●", Style::new().fg(theme::UNREAD)));
+        }
+        t.push(top_kind, Line::from(top));
+        for chunk in &body {
+            let mut spans = lead.clone();
+            spans.push(Span::styled("│", border));
+            spans.push(Span::styled(format!(" {} ", pad_to(chunk, inner)), fill));
+            spans.push(Span::styled("│", border));
+            t.push(LineKind::Body(i), Line::from(spans));
+        }
+        let mut bottom = lead.clone();
+        bottom.push(Span::styled(format!("╰{}╯", "─".repeat(inner + 2)), border));
+        t.push(LineKind::Body(i), Line::from(bottom));
+
+        thread_section(app, room, ui, &mut t, i, message, selected, width);
+    }
+    t
+}
+
+fn header(
+    app: &App,
+    message: &Message,
+    marker: Span<'static>,
+    is_new: bool,
+    width: usize,
+) -> Line<'static> {
+    let name = app.engine.display_name(&message.sender).to_owned();
+    let mut spans = vec![
+        marker,
+        Span::raw(" ".repeat(CARD_X - 1)),
+        Span::styled(
+            name,
+            Style::new()
+                .fg(color_of(&message.sender))
+                .add_modifier(Modifier::BOLD),
+        ),
+    ];
+    if is_new {
+        spans.push(Span::styled("  ● nouveau", Style::new().fg(theme::UNREAD)));
+    }
+    let time = message.time_label();
+    let used = Line::from(spans.clone()).width();
+    let pad = width.saturating_sub(used + time.chars().count() + 1).max(2);
+    spans.push(Span::raw(" ".repeat(pad)));
+    spans.push(Span::styled(time, Style::new().fg(theme::DIM)));
+    Line::from(spans)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn thread_section(
+    app: &App,
+    room: &Room,
+    ui: &RoomUi,
+    t: &mut Timeline,
+    i: usize,
+    message: &Message,
+    selected: bool,
+    width: usize,
+) {
+    let replies = room.thread(&message.id);
+    let target = Target::Thread(room.id.clone(), message.id.clone());
+    let composing = app.composer.as_ref() == Some(&target);
+    let draft = app.engine.draft(&target);
+    if replies.is_empty() && !composing {
+        t.block_end.push(t.lines.len() - 1);
+        return;
+    }
+    let unread = room.unread_in_thread(&message.id);
+    let expanded = ui.expanded.contains(&message.id) || composing;
+    let rail_color = if unread > 0 {
+        theme::UNREAD
+    } else {
+        theme::ACCENT
+    };
+    let rail = || {
+        vec![
+            Span::raw(" ".repeat(RAIL_X)),
+            Span::styled("┃ ", Style::new().fg(rail_color)),
+        ]
+    };
+
+    // Puce du fil : nombre de réponses, nouvelles, brouillon, participants.
+    let mut chip = rail();
+    chip.push(Span::styled(
+        format!("💬 {}", plural(replies.len(), "réponse", "réponses")),
+        Style::new().fg(theme::ACCENT).add_modifier(Modifier::BOLD),
+    ));
+    if unread > 0 {
+        chip.push(Span::styled(
+            format!(" · {}", plural(unread, "nouvelle", "nouvelles")),
+            Style::new().fg(theme::UNREAD).add_modifier(Modifier::BOLD),
+        ));
+    }
+    if !draft.is_empty() && !composing {
+        chip.push(Span::styled(" · brouillon", Style::new().fg(theme::DRAFT)));
+    }
+    let mut participants: Vec<&engine::UserId> = Vec::new();
+    for reply in replies.iter().rev() {
+        if !participants.contains(&&reply.sender) && participants.len() < 3 {
+            participants.push(&reply.sender);
+        }
+    }
+    let chip_line = t.lines.len();
+    chip.push(Span::raw("  "));
+    for user in participants {
+        let col = Line::from(chip.clone()).width();
+        t.avatar(chip_line, col as u16, user_key(user), AvatarSize::Small);
+        chip.push(Span::raw("   "));
+    }
+    if selected {
+        let hint = if expanded {
+            "Entrée replier · r répondre"
+        } else {
+            "Entrée déplier · r répondre"
+        };
+        chip.push(Span::styled(
+            format!(" {hint}"),
+            Style::new().fg(theme::DIM),
+        ));
+    }
+    t.push(LineKind::Summary(i), Line::from(chip));
+
+    if !expanded {
+        if let Some(last) = replies.last() {
+            let name = app.engine.display_name(&last.sender).to_owned();
+            let preview = truncate(
+                &format!("{name} : {}", last.body),
+                width.saturating_sub(RAIL_X + 3),
+            );
+            let mut line = rail();
+            line.push(Span::styled(preview, Style::new().fg(theme::DIM)));
+            t.push(LineKind::Preview(i), Line::from(line));
+        }
+        t.block_end.push(t.lines.len() - 1);
+        return;
+    }
+    t.block_end.push(chip_line);
+
+    let fill = Style::new().bg(theme::THREAD_BG);
+    let text_max = width.saturating_sub(RAIL_X + 2 + 4 + 1).max(8);
+    for (r, reply) in replies.iter().enumerate() {
+        let new = !room.is_reply_read(&message.id, r) || ui.fresh.contains(&reply.id);
+        let line_index = t.lines.len();
+        t.avatar(
+            line_index,
+            (RAIL_X + 2) as u16,
+            user_key(&reply.sender),
+            AvatarSize::Small,
+        );
+        let mut head = rail();
+        head.push(Span::styled("   ", fill));
+        head.push(Span::styled(
+            app.engine.display_name(&reply.sender).to_owned(),
+            Style::new()
+                .fg(color_of(&reply.sender))
+                .bg(theme::THREAD_BG)
+                .add_modifier(Modifier::BOLD),
+        ));
+        head.push(Span::styled(
+            format!("  {}", reply.time_label()),
+            Style::new().fg(theme::DIM).bg(theme::THREAD_BG),
+        ));
+        if new {
+            head.push(Span::styled(
+                "  ● nouveau",
+                Style::new().fg(theme::UNREAD).bg(theme::THREAD_BG),
+            ));
+        }
+        t.push(LineKind::Reply(i, r), fill_line(head, width, fill));
+        for chunk in wrap(&reply.body, text_max) {
+            let mut line = rail();
+            line.push(Span::styled(format!("   {chunk}"), fill));
+            t.push(LineKind::ReplyBody(i, r), fill_line(line, width, fill));
+        }
+    }
+
+    if composing {
+        let inner = width.saturating_sub(RAIL_X + 2 + 4 + 1).max(10);
+        let accent = Style::new().fg(theme::ACCENT);
+        let title = " Répondre dans le fil ";
+        let mut top = rail();
+        top.push(Span::styled(
+            format!(
+                "╭{title}{}╮",
+                "─".repeat((inner + 2).saturating_sub(title.chars().count()))
+            ),
+            accent,
+        ));
+        t.push(LineKind::Composer, Line::from(top));
+        let mut middle = rail();
+        middle.push(Span::styled("│ ", accent));
+        let shown = truncate_left(draft, inner - 1);
+        middle.push(Span::raw(shown.clone()));
+        middle.push(Span::styled("▏", accent));
+        middle.push(Span::raw(
+            " ".repeat((inner - 1).saturating_sub(shown.chars().count())),
+        ));
+        middle.push(Span::styled(" │", accent));
+        t.composer_line = Some(t.lines.len());
+        t.push(LineKind::Composer, Line::from(middle));
+        let mut bottom = rail();
+        bottom.push(Span::styled(format!("╰{}╯", "─".repeat(inner + 2)), accent));
+        t.push(LineKind::Composer, Line::from(bottom));
+    }
+}
+
+/// Garde la fin du texte quand il dépasse (on voit ce qu'on tape).
+fn truncate_left(text: &str, width: usize) -> String {
+    let count = text.chars().count();
+    if count <= width {
+        text.to_owned()
+    } else {
+        let mut out = String::from("…");
+        out.extend(text.chars().skip(count - width + 1));
+        out
+    }
+}
+
+fn fill_line(mut spans: Vec<Span<'static>>, width: usize, fill: Style) -> Line<'static> {
+    let used = Line::from(spans.clone()).width();
+    if used < width {
+        spans.push(Span::styled(" ".repeat(width - used), fill));
+    }
+    Line::from(spans)
+}

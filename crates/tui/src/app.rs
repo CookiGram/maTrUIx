@@ -7,6 +7,16 @@ use std::collections::{HashMap, HashSet};
 use engine::{Engine, EventId, RoomId, Target, demo};
 use ratatui::layout::Rect;
 
+use crate::avatars::Avatars;
+
+/// Style d'affichage de la conversation, au choix de l'utilisateur.
+/// Seul « cartes » existe pour l'instant ; bulles et flux aéré viendront ensuite.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum TimelineStyle {
+    #[default]
+    Cards,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Focus {
     Rooms,
@@ -23,7 +33,7 @@ pub enum LineKind {
     Reply(usize, usize),
     ReplyBody(usize, usize),
     Composer,
-    Draft,
+    Separator(usize),
     Blank(usize),
 }
 
@@ -68,10 +78,12 @@ pub struct App {
     pub status: String,
     pub quit: bool,
     pub geometry: Geometry,
+    pub avatars: Avatars,
+    pub style: TimelineStyle,
 }
 
 impl App {
-    pub fn new(open: Option<Target>) -> Self {
+    pub fn new(open: Option<Target>, avatars: Avatars) -> Self {
         let (engine, question) = demo::engine();
         let rooms = engine.rooms().into_iter().map(|r| r.id).collect();
         let mut app = App {
@@ -86,6 +98,8 @@ impl App {
             status: String::new(),
             quit: false,
             geometry: Geometry::default(),
+            avatars,
+            style: TimelineStyle::default(),
         };
         match open {
             Some(target) => app.open_target(&target),
@@ -315,7 +329,7 @@ impl App {
         let rooms = self.geometry.rooms_inner;
         if rooms.contains((column, row).into()) {
             self.focus = Focus::Rooms;
-            self.select_room(usize::from(row - rooms.y));
+            self.select_room(usize::from(row - rooms.y) / 3);
             return;
         }
         let timeline = self.geometry.timeline_inner;
