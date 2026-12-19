@@ -233,26 +233,19 @@ async fn run(
         .unwrap_or_else(|| me.clone());
     apply(Box::new(move |e| e.set_me(UserId(me), &my_name)));
 
-    // Salons connus de la base locale : affichés tout de suite, avant même de
-    // joindre le serveur.
-    for room in client.joined_rooms() {
-        upsert_room(&room, &apply).await;
-    }
-    // Rattrapage depuis le dernier passage (jeton gardé dans la base locale),
-    // puis l'historique récent de chaque salon, tous en parallèle, marqué lu
-    // (les accusés du serveur viendront).
+    // 1. Ce que la base locale connaît déjà (salons et messages enregistrés par
+    //    le SDK), affiché tout de suite et marqué lu ; le serveur n'est
+    //    sollicité que pour compléter un historique trop court.
+    apply(Box::new(|e| e.set_notice("Chargement des conversations…")));
+    load_all(&client, &apply, true).await;
+    // 2. Rattrapage depuis le dernier passage (jeton gardé dans la base
+    //    locale) : seuls les messages arrivés entre-temps sont ajoutés, non lus.
     apply(Box::new(|e| e.set_notice("Synchronisation…")));
     let first = client
         .sync_once(SyncSettings::default().timeout(std::time::Duration::ZERO))
         .await
         .map_err(|e| format!("synchronisation : {e}"))?;
-    apply(Box::new(|e| e.set_notice("Chargement des conversations…")));
-    let mut loads = tokio::task::JoinSet::new();
-    for room in client.joined_rooms() {
-        let apply = Arc::clone(&apply);
-        loads.spawn(async move { load_room(&room, &apply).await });
-    }
-    while loads.join_next().await.is_some() {}
+    load_all(&client, &apply, false).await;
     apply(Box::new(|e| e.set_notice("")));
     report_encryption(&client, &apply).await;
 
@@ -440,6 +433,68 @@ fn write_private(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
     std::fs::rename(&tmp, path)
 }
 
+/// Charge tous les salons en parallèle (voir [`load_cached`]).
+async fn load_all(client: &Client, apply: &Apply, first: bool) {
+    let mut loads = tokio::task::JoinSet::new();
+    for room in client.joined_rooms() {
+        let apply = Arc::clone(apply);
+        loads.spawn(async move { load_cached(&room, &apply, first).await });
+    }
+    while loads.join_next().await.is_some() {}
+}
+
+/// Messages d'un salon depuis le cache du SDK, enregistré sur disque. Au
+/// premier passage, l'historique est complété jusqu'à [`HISTORY`] messages (le
+/// cache lit d'abord le disque, puis le serveur s'il manque des messages) et
+/// tout est marqué lu. Ensuite, seuls les nouveaux messages s'ajoutent.
+async fn load_cached(room: &Room, apply: &Apply, first: bool) {
+    if room.is_space() {
+        return;
+    }
+    let client = room.client();
+    let Some(event_cache) = client.event_cache() else {
+        if first {
+            load_room(room, apply).await;
+        }
+        return;
+    };
+    let Ok((cache, _handles)) = event_cache.room(room.room_id()).await else {
+        if first {
+            load_room(room, apply).await;
+        }
+        return;
+    };
+    if first {
+        upsert_room(room, apply).await;
+        let mut known = cache.events().await.map(|e| e.len()).unwrap_or(0);
+        // Quelques tours au plus : le cache rend parfois moins que demandé.
+        for _ in 0..3 {
+            let missing = (HISTORY as usize).saturating_sub(known);
+            if missing == 0 {
+                break;
+            }
+            match cache.pagination().run_backwards_once(missing as u16).await {
+                Ok(outcome) if !outcome.reached_start => {}
+                _ => break,
+            }
+            known = cache.events().await.map(|e| e.len()).unwrap_or(known);
+        }
+    }
+    if let Ok(events) = cache.events().await {
+        for event in &events {
+            push(room, event, apply).await;
+        }
+    }
+    if first {
+        let id = RoomId(room.room_id().to_string());
+        apply(Box::new(move |e| {
+            let _ = e.mark_room_read(&id);
+        }));
+    }
+}
+
+/// Historique récent demandé au serveur (après récupération des clés, pour
+/// relire les messages déchiffrés).
 async fn load_room(room: &Room, apply: &Apply) {
     if room.is_space() {
         return;
