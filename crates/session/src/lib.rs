@@ -174,9 +174,7 @@ async fn run(
     apply: Apply,
     mut outbox: mpsc::UnboundedReceiver<Command>,
 ) -> Result<(), String> {
-    let passphrase = keychain("store")?
-        .get_password()
-        .map_err(|e| format!("Trousseau : {e}"))?;
+    let passphrase = read_secret("store")?;
     let session = load_session()?;
     let client = Client::builder()
         .homeserver_url(&config.server.homeserver)
@@ -402,33 +400,74 @@ fn create_private_dir(dir: &std::path::Path) -> Result<(), String> {
         .map_err(|e| format!("{} : {e}", dir.display()))
 }
 
-fn keychain(account: &str) -> Result<keyring::Entry, String> {
-    keyring::Entry::new(KEYCHAIN_SERVICE, account).map_err(|e| format!("Trousseau : {e}"))
-}
+// Trousseau macOS par l'outil `security` d'Apple : signé et stable, il garde
+// l'accès aux entrées qu'il a créées quand le client est recompilé (le client,
+// non signé, ferait redemander l'autorisation à chaque version). Le secret
+// passe par son entrée standard, jamais par la ligne de commande, et en
+// hexadécimal (aucun caractère à protéger).
 
 fn save_session(session: &OAuthSession) -> Result<(), String> {
     let json = serde_json::to_string(session).map_err(|e| e.to_string())?;
     store_secret("session", &json)
 }
 
-/// Écrit un secret dans le Trousseau, en remplaçant une entrée existante.
-fn store_secret(account: &str, secret: &str) -> Result<(), String> {
-    let entry = keychain(account)?;
-    if entry.set_password(secret).is_ok() {
-        return Ok(());
-    }
-    // Entrée laissée par une tentative précédente : la retirer puis réécrire.
-    let _ = entry.delete_credential();
-    entry
-        .set_password(secret)
-        .map_err(|e| format!("Trousseau : {e}"))
+fn load_session() -> Result<OAuthSession, String> {
+    let json = read_secret("session").map_err(|e| format!("session absente du Trousseau ({e})"))?;
+    serde_json::from_str(&json).map_err(|e| e.to_string())
 }
 
-fn load_session() -> Result<OAuthSession, String> {
-    let json = keychain("session")?
-        .get_password()
-        .map_err(|e| format!("session absente du Trousseau : {e}"))?;
-    serde_json::from_str(&json).map_err(|e| e.to_string())
+/// Écrit (ou remplace) un secret dans le Trousseau de session.
+fn store_secret(account: &str, secret: &str) -> Result<(), String> {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    let hex: String = secret.bytes().map(|b| format!("{b:02x}")).collect();
+    let mut child = Command::new("/usr/bin/security")
+        .arg("-i")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| format!("Trousseau : {e}"))?;
+    if let Some(mut stdin) = child.stdin.take() {
+        writeln!(
+            stdin,
+            "add-generic-password -U -s {KEYCHAIN_SERVICE} -a {account} -w {hex}"
+        )
+        .map_err(|e| format!("Trousseau : {e}"))?;
+    }
+    child.wait().map_err(|e| format!("Trousseau : {e}"))?;
+    // Vérifie que l'entrée est bien là (sans rien afficher).
+    match read_secret(account) {
+        Ok(found) if found == secret => Ok(()),
+        _ => Err("Trousseau : écriture refusée".to_owned()),
+    }
+}
+
+fn read_secret(account: &str) -> Result<String, String> {
+    let output = std::process::Command::new("/usr/bin/security")
+        .args([
+            "find-generic-password",
+            "-s",
+            KEYCHAIN_SERVICE,
+            "-a",
+            account,
+            "-w",
+        ])
+        .output()
+        .map_err(|e| format!("Trousseau : {e}"))?;
+    if !output.status.success() {
+        return Err("Trousseau : entrée introuvable".to_owned());
+    }
+    let hex = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+    let bytes = (0..hex.len())
+        .step_by(2)
+        .map(|i| {
+            hex.get(i..i + 2)
+                .and_then(|h| u8::from_str_radix(h, 16).ok())
+        })
+        .collect::<Option<Vec<u8>>>()
+        .ok_or("Trousseau : entrée illisible")?;
+    String::from_utf8(bytes).map_err(|_| "Trousseau : entrée illisible".to_owned())
 }
 
 /// 32 octets aléatoires, en hexadécimal.
