@@ -4,9 +4,9 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## État du dépôt
 
-Le dépôt ne contient pour l'instant que `CAHIER-DES-CHARGES.md` (v0.3, **brouillon à valider**). Il n'y a ni code, ni build, ni tests, ni stack technique choisie. Le cahier des charges est la source de vérité ; le relire avant toute proposition.
+Le cahier des charges `CAHIER-DES-CHARGES.md` (v0.3) est **validé depuis le 2026-12-19** et reste la source de vérité ; le relire avant toute proposition. Pile retenue : Rust, matrix-rust-sdk, ratatui (+ ratatui-image). Pas encore de code : le jalon 1 est une maquette fictive dans Rex (moteur factice, deux salons fictifs, sans serveur ni compte).
 
-**Règle bloquante** (dernière ligne du cahier des charges) : aucun code, aucune publication, aucun changement du serveur Matrix et aucun branchement d'un compte de production avant la validation du cahier des charges. Tant que ce n'est pas validé, le travail se limite à la rédaction ou à la révision des spécifications et aux maquettes fictives. Demander confirmation avant d'initialiser un projet ou d'ajouter du code.
+**Règles** : aucun changement du serveur Matrix sans décision explicite. Le compte de production n'est branché qu'après validation de la connexion MAS, du chiffrement et de la vérification de l'appareil sur le compte de test (jalon 2), d'abord en lecture et sans `/admin`. Commits directement sur `main` tant que l'utilisateur est seul contributeur ; passer aux branches et pull requests si d'autres contributeurs arrivent.
 
 Mettre à jour ce fichier (commandes de build, lint, tests, architecture) dès qu'une stack est retenue.
 

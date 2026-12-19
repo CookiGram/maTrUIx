@@ -1,6 +1,6 @@
 # Client Matrix — cahier des charges v0.3
 
-**Statut : brouillon à valider avant tout développement.**
+**Statut : validé le 2026-12-19 pour le développement.**
 
 Changements depuis la v0.2 : V1 pour un seul utilisateur et dans Rex uniquement ; la vue Web passe en V2, comme miroir de ce qui se passe dans Rex ; le moteur est joint par une socket Unix en V1 ; salles vidéo et connexion ouvertes dans le navigateur via `rex open`.
 
@@ -76,6 +76,12 @@ Un client Matrix convivial pour un usage quotidien sur un serveur Matrix. Il doi
 6. Dans un salon vidéo fictif : l’appel en cours et ses participants sont visibles ; « Rejoindre dans le navigateur » ouvre l’instance d’appel du serveur sur ce salon. Element voit le même appel.
 7. Avec un compte de test administrateur : `/admin salon info` et `/admin user info @x` affichent un résultat visible seulement par l’administrateur, après élévation ; aucune action destructive serveur n’est proposée.
 
+## Décisions de développement (2026-12-19)
+- **Langage et SDK** : Rust avec matrix-rust-sdk ; interface terminal avec ratatui (et ratatui-image pour le protocole graphique kitty).
+- **Jalon 1 — maquette fictive dans Rex** : moteur factice en mémoire avec deux salons fictifs, sans serveur ni compte. Il valide les fils qui restent à leur place, le dépliage et la réponse sur place, le lu/non-lu par fil, les onglets Rex, les avatars, la souris et la règle « n’écrire à l’écran que s’il y a du nouveau ».
+- **Jalon 2 — branchement Matrix** : vrai moteur sur matrix-rust-sdk, avec le compte de test d’abord (voir le prérequis « données de test »).
+- **Compte de production** : branché seulement après que le jalon 2 a validé la connexion MAS, le chiffrement et la vérification de l’appareil sur le compte de test (critère 3) ; d’abord en lecture et dans des salons de test, sans `/admin`.
+
 ## Constats serveur (sysops, 2026-12-19, lecture seule)
 Détails techniques (versions, adresses internes, comptes) conservés côté sysops, hors de ce dépôt public.
 - **Synchronisation et fils** : sliding sync simplifié annoncé actif ; accusés de lecture par fil annoncés (Matrix ≥ 1.4). Non testés en session authentifiée.
@@ -97,4 +103,4 @@ Détails techniques (versions, adresses internes, comptes) conservés côté sys
 - Comportement des alertes quand aucune fenêtre n’est ouverte ; fallback macOS à décider.
 - Chemin d’accès à l’API Admin de MAS pour le client, et déploiement d’Element Call (changements serveur, voir les prérequis ci-dessus).
 - Hors périmètre initial : multi-serveur, audio/vidéo intégrés au client (seule l’ouverture dans le navigateur est prévue), vue Web et client lourd (V2), autres terminaux que Rex, applis mobiles, administration serveur destructive, exécution distante, moteur graphique dédié.
-- Aucun code, publication, changement du serveur ou branchement d’un compte de production avant validation de ce cahier des charges.
+- Aucun changement du serveur sans décision explicite ; branchement du compte de production selon les conditions des décisions de développement.
