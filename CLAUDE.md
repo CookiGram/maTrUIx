@@ -1,0 +1,30 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
+## État du dépôt
+
+Le dépôt ne contient pour l'instant que `CAHIER-DES-CHARGES.md` (v0.2, **brouillon à valider**). Il n'y a ni code, ni build, ni tests, ni stack technique choisie. Le cahier des charges est la source de vérité ; le relire avant toute proposition.
+
+**Règle bloquante** (dernière ligne du cahier des charges) : aucun code, aucune publication, aucun changement du serveur Matrix et aucun branchement d'un compte de production avant la validation du cahier des charges. Tant que ce n'est pas validé, le travail se limite à la rédaction ou à la révision des spécifications et aux maquettes fictives. Demander confirmation avant d'initialiser un projet ou d'ajouter du code.
+
+Mettre à jour ce fichier (commandes de build, lint, tests, architecture) dès qu'une stack est retenue.
+
+## Produit visé (résumé)
+
+Client Matrix convivial, aussi fluide au clavier qu'à la souris, mono-serveur (Synapse + MAS) et mono-compte pour le pilote. Trois interfaces, vues du même état : navigateur (référence, en premier), terminal (dont onglets Rex, limites assumées) et client lourd (vue Web dans une enveloppe native). Malgré le nom du dépôt, **ce n'est pas un client terminal façon iamb**. Fils intercalés qui restent à leur place, lu/non-lu par fil, onglets par salon et par fil, administration par commandes `/admin` (API Admin MAS pour les comptes, Synapse pour salons/médias/signalements, élévation à la demande). Voir le cahier des charges pour le détail.
+
+## Contraintes d'architecture déjà posées
+
+- **Hypothèse à valider** : un service local (un seul processus, découpé en modules : moteur, décision des alertes, affichage des alertes, routeur « ouvrir <adresse> ») détient la session Matrix et fait une seule synchronisation ; toutes les interfaces sont des vues du même état. En découlent la cohérence des brouillons et des non-lus entre les vues, une position de lecture propre à chaque vue et une seule notification par mention, même si le salon est ouvert dans deux vues.
+- Rex fournit les onglets (et peut-être les notifications) ; **aucune dépendance à Rex pour le protocole Matrix**.
+- Pas d'Electron.
+- Réutiliser un SDK Matrix maintenu ; ne pas implémenter de chiffrement soi-même.
+- Les fils sont des fils Matrix standard (interopérables avec Element), affichés en ligne sous le message parent, sans volet latéral, et sans voler la position de défilement.
+- Authentification OAuth 2.0 via MAS dans le navigateur système, retour en loopback ; ne pas modifier le serveur.
+- Sécurité : protéger les données locales, ne jamais journaliser de secrets ni de contenu de message, ne rien synchroniser vers un autre hôte par défaut, ne pas mettre le texte des messages dans l'aperçu des notifications.
+- Cible : macOS d'abord, parité Linux seulement après essai.
+
+## Hors périmètre initial
+
+Multi-serveur, audio/vidéo intégrés au client (les salles vidéo s'ouvrent seulement dans le navigateur, via l'instance Element Call du serveur), applis mobiles, administration serveur destructive, exécution distante, moteur graphique dédié. En V1, l'administration se limite à la modération de salon et à la lecture côté serveur.
