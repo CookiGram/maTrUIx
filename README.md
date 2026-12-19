@@ -53,7 +53,7 @@ Au premier lancement, l’assistant demande le nom de ton serveur, puis ouvre la
 |---|---|
 | `Tab` | passer de la liste des conversations à la conversation |
 | `↑` `↓` | conversation ou message précédent / suivant |
-| `/` | chercher une conversation par son nom |
+| `/` | chercher : une conversation (depuis la liste) ou dans les messages (depuis la conversation, ↑↓ pour parcourir) |
 | `s` | trier : dernière active en haut, ou alphabétique |
 | `e` | espace suivant (filtre de la liste), puis toutes les conversations |
 | `?` | tous les raccourcis |

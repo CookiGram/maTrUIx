@@ -178,6 +178,9 @@ pub struct App {
     pub reacting: bool,
     /// Emoji tapé ou collé dans le choix de réaction.
     pub reaction_text: String,
+    /// Recherche dans la conversation affichée (`/` dans la conversation) :
+    /// texte cherché et rang du résultat affiché.
+    pub find: Option<(String, usize)>,
     /// Liens du message choisi, quand il y en a plusieurs (`u`).
     pub links: Option<Vec<String>>,
     /// Modification ou suppression en cours de confirmation.
@@ -232,6 +235,7 @@ impl App {
             reacting: false,
             reaction_text: String::new(),
             links: None,
+            find: None,
             pending: None,
             quoting: None,
             help: false,
@@ -1128,6 +1132,82 @@ impl App {
             self.reacting = true;
             self.reaction_text.clear();
         }
+    }
+
+    pub fn start_find(&mut self) {
+        self.find = Some((String::new(), 0));
+    }
+
+    /// Messages de la conversation (et réponses de ses fils) qui contiennent
+    /// le texte cherché, sans tenir compte des majuscules ni des accents, du
+    /// plus récent au plus ancien : (rang du message, réponse éventuelle).
+    pub fn find_matches(&self) -> Vec<(usize, Option<(EventId, usize)>)> {
+        let Some((query, _)) = &self.find else {
+            return Vec::new();
+        };
+        let query = fold(query.trim());
+        if query.is_empty() {
+            return Vec::new();
+        }
+        let Some(room) = self.engine.room(self.room_id()) else {
+            return Vec::new();
+        };
+        let only = match &self.pinned {
+            Some(Target::Thread(_, root)) => Some(root.clone()),
+            _ => None,
+        };
+        let mut out = Vec::new();
+        for (i, message) in room.main().iter().enumerate() {
+            if only.as_ref().is_some_and(|r| *r != message.id) {
+                continue;
+            }
+            if only.is_none() && fold(&message.body).contains(&query) {
+                out.push((i, None));
+            }
+            for (r, reply) in room.thread(&message.id).iter().enumerate() {
+                if fold(&reply.body).contains(&query) {
+                    out.push((i, Some((message.id.clone(), r))));
+                }
+            }
+        }
+        out.reverse();
+        out
+    }
+
+    /// Change le texte cherché et montre le résultat le plus récent.
+    pub fn find_edit(&mut self, f: impl FnOnce(&mut String)) {
+        if let Some((query, pick)) = &mut self.find {
+            f(query);
+            *pick = 0;
+        }
+        self.find_show();
+    }
+
+    /// Résultat suivant (plus ancien, `delta` = 1) ou précédent.
+    pub fn find_move(&mut self, delta: isize) {
+        let len = self.find_matches().len();
+        if let Some((_, pick)) = &mut self.find
+            && len > 0
+        {
+            *pick = (*pick as isize + delta).rem_euclid(len as isize) as usize;
+        }
+        self.find_show();
+    }
+
+    /// Sélectionne le résultat courant (dépliant son fil si besoin).
+    fn find_show(&mut self) {
+        let matches = self.find_matches();
+        let Some((_, pick)) = &self.find else { return };
+        let Some((i, reply)) = matches.get(*pick).cloned() else {
+            return;
+        };
+        let ui = self.room_ui_mut();
+        ui.selected = i;
+        ui.follow = true;
+        if let Some((root, _)) = &reply {
+            ui.expanded.insert(root.clone());
+        }
+        ui.reply = reply;
     }
 
     /// `u` : ouvre le lien du message choisi (au choix s'il y en a plusieurs).

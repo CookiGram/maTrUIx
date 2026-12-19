@@ -503,6 +503,21 @@ fn handle_key(app: &mut App, key: KeyEvent) {
         }
         return;
     }
+    if app.find.is_some() {
+        match key.code {
+            KeyCode::Enter | KeyCode::Esc => app.find = None,
+            KeyCode::Up => app.find_move(1),
+            KeyCode::Down => app.find_move(-1),
+            KeyCode::Backspace => app.find_edit(|text| {
+                text.pop();
+            }),
+            KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
+                app.find_edit(|text| text.push(c));
+            }
+            _ => {}
+        }
+        return;
+    }
     if app.search.is_some() {
         match key.code {
             KeyCode::Enter => app.search_open(),
@@ -552,7 +567,12 @@ fn handle_key(app: &mut App, key: KeyEvent) {
         KeyCode::Char('f') if ctrl => app.scroll_by(2 * half),
         KeyCode::Char('b') if ctrl => app.scroll_by(-2 * half),
         KeyCode::Char('q') => app.quit = true,
-        KeyCode::Char('/') if app.pinned.is_none() => app.start_search(),
+        // Dans la conversation (ou un onglet) : chercher dans les messages ;
+        // dans la liste : chercher une conversation.
+        KeyCode::Char('/') if app.focus == Focus::Timeline || app.pinned.is_some() => {
+            app.start_find();
+        }
+        KeyCode::Char('/') => app.start_search(),
         KeyCode::Char('V') if app.live => app.start_recovery(),
         KeyCode::Char('T') => app.next_theme(),
         KeyCode::Char('S') => app.next_style(),

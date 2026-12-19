@@ -652,6 +652,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     draw_recovery(frame, app);
     draw_verify(frame, app);
     draw_links(frame, app);
+    draw_find(frame, app);
     draw_help(frame, app);
 }
 
@@ -668,7 +669,10 @@ const HELP: &[(&str, &[(&str, &str)])] = &[
             ("PgPréc PgSuiv", "faire défiler"),
             ("Ctrl+u Ctrl+d", "demi-page vers le haut / le bas"),
             ("Ctrl+b Ctrl+f", "page vers le haut / le bas"),
-            ("/", "chercher une conversation"),
+            (
+                "/",
+                "chercher (salon : conversations, conversation : messages)",
+            ),
             ("n  b", "fil non lu suivant / revenir"),
         ],
     ),
@@ -889,6 +893,47 @@ fn draw_reactions(frame: &mut Frame, app: &App) {
     let inner = block.inner(card);
     frame.render_widget(block, card);
     frame.render_widget(Paragraph::new(vec![line, typed]), inner);
+}
+
+/// Barre de recherche dans la conversation.
+fn draw_find(frame: &mut Frame, app: &App) {
+    let Some((query, pick)) = &app.find else {
+        return;
+    };
+    let matches = app.find_matches().len();
+    let count = if query.trim().is_empty() {
+        String::new()
+    } else if matches == 0 {
+        "aucun résultat".into()
+    } else {
+        format!("{}/{matches}", pick + 1)
+    };
+    let line = Line::from(vec![
+        Span::styled(" 🔍 ", Style::new().fg(theme::accent())),
+        Span::styled(format!("{query}▏"), Style::new().fg(theme::text())),
+        Span::styled(format!("  {count}"), Style::new().fg(theme::unread())),
+        Span::styled(
+            "  ↑ plus ancien · ↓ plus récent · Entrée",
+            Style::new().fg(theme::dim()),
+        ),
+    ]);
+    let area = frame.area();
+    let width = area.width.saturating_sub(4).min(80);
+    let card = Rect::new(
+        area.x + area.width.saturating_sub(width) / 2,
+        area.bottom().saturating_sub(7),
+        width,
+        3,
+    );
+    frame.render_widget(ratatui::widgets::Clear, card);
+    let block = Block::bordered()
+        .border_type(BorderType::Rounded)
+        .title(" Chercher dans la conversation ")
+        .border_style(Style::new().fg(theme::accent()))
+        .style(Style::new().bg(theme::card_bg()));
+    let inner = block.inner(card);
+    frame.render_widget(block, card);
+    frame.render_widget(Paragraph::new(line), inner);
 }
 
 /// Liens du message choisi, au choix (`u`).
@@ -1882,6 +1927,29 @@ mod tests_rooms {
         assert!(app.visible_rooms().iter().any(|r| r.id == room && r.muted));
         app.toggle_mute();
         assert!(!app.engine.room(&room).unwrap().muted);
+    }
+
+    #[test]
+    fn chercher_dans_les_messages() {
+        let mut app = app();
+        app.focus = crate::app::Focus::Timeline;
+        app.start_find();
+        let body = app.engine.room(app.room_id()).unwrap().main()[0]
+            .body
+            .clone();
+        let word: String = body.split_whitespace().next().unwrap().to_uppercase();
+        app.find_edit(|q| q.push_str(&word));
+        let matches = app.find_matches();
+        assert!(!matches.is_empty());
+        assert!(matches.iter().any(|(i, r)| *i == 0 && r.is_none()));
+        // On revient au plus récent après un tour complet.
+        let first = app.room_ui().selected;
+        for _ in 0..matches.len() {
+            app.find_move(1);
+        }
+        assert_eq!(app.room_ui().selected, first);
+        app.find_edit(|q| q.push_str("zzzintrouvable"));
+        assert!(app.find_matches().is_empty());
     }
 
     #[test]
