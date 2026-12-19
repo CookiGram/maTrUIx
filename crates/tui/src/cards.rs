@@ -7,6 +7,7 @@ use ratatui::text::{Line, Span};
 
 use crate::app::{App, Focus, LineKind, RoomUi};
 use crate::avatars::{AvatarSize, user_key};
+use crate::format;
 use crate::ui::{
     Timeline, attachment_label, color_of, plural, preview_cells, separator, theme, truncate, wrap,
 };
@@ -136,11 +137,8 @@ pub fn build(app: &App, room: &Room, ui: &RoomUi, width: usize) -> Timeline {
             Style::new().fg(theme::TEXT).bg(bg)
         };
         if !message.body.is_empty() || message.attachment.is_none() {
-            for chunk in wrap(&message.body, text_max) {
-                t.push(
-                    LineKind::Body(i),
-                    row(vec![Span::styled(chunk, body_style)]),
-                );
+            for line in body_lines(&message.body, message.redacted, text_max) {
+                t.push(LineKind::Body(i), row(styled(line, body_style)));
             }
         }
         if let Some(a) = message.attachment.as_ref().filter(|_| !message.redacted) {
@@ -174,6 +172,47 @@ pub fn build(app: &App, room: &Room, ui: &RoomUi, width: usize) -> Timeline {
         thread_section(app, room, ui, &mut t, i, message, selected, thread_width);
     }
     t
+}
+
+/// Texte d'un message mis en lignes, avec sa mise en forme (sauf un message
+/// supprimé, affiché tel quel).
+fn body_lines(body: &str, redacted: bool, width: usize) -> Vec<Vec<format::Piece>> {
+    if redacted {
+        return wrap(body, width)
+            .into_iter()
+            .map(|l| vec![(l, format::Kind::default())])
+            .collect();
+    }
+    format::lines(body, width)
+}
+
+/// Morceaux mis en forme → spans, à partir du style du texte de la carte.
+fn styled(pieces: Vec<format::Piece>, base: Style) -> Vec<Span<'static>> {
+    pieces
+        .into_iter()
+        .map(|(text, kind)| {
+            let mut style = base;
+            if kind.bold {
+                style = style.add_modifier(Modifier::BOLD);
+            }
+            if kind.italic {
+                style = style.add_modifier(Modifier::ITALIC);
+            }
+            if kind.strike {
+                style = style.add_modifier(Modifier::CROSSED_OUT);
+            }
+            if kind.code || kind.block {
+                style = style.fg(theme::CODE).bg(theme::CODE_BG);
+            }
+            if kind.link {
+                style = style.fg(theme::ACCENT).add_modifier(Modifier::UNDERLINED);
+            }
+            if kind.quote {
+                style = style.fg(theme::DIM).add_modifier(Modifier::ITALIC);
+            }
+            Span::styled(text, style)
+        })
+        .collect()
 }
 
 /// Nom (et marque « nouveau ») à gauche, heure à droite, sur `width` colonnes.
@@ -398,9 +437,10 @@ fn thread_section(
             fill
         };
         if !reply.body.is_empty() || reply.attachment.is_none() {
-            for chunk in wrap(&reply.body, text_max) {
+            for pieces in body_lines(&reply.body, reply.redacted, text_max) {
                 let mut line = rail();
-                line.push(Span::styled(format!("   {chunk}"), reply_style));
+                line.push(Span::styled("   ", reply_style));
+                line.extend(styled(pieces, reply_style));
                 t.push(LineKind::ReplyBody(i, r), fill_line(line, width, fill));
             }
         }

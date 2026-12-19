@@ -41,6 +41,9 @@ pub mod theme {
     /// Pastilles des réactions ; les miennes en bleu doux.
     pub const CHIP_BG: Color = Color::Rgb(58, 68, 94);
     pub const ACCENT_SOFT: Color = Color::Rgb(45, 92, 120);
+    /// Code en ligne et blocs de code.
+    pub const CODE: Color = Color::Rgb(160, 220, 170);
+    pub const CODE_BG: Color = Color::Rgb(20, 26, 40);
 }
 
 const PALETTE: [Color; 6] = [
@@ -581,7 +584,7 @@ fn draw_rooms(frame: &mut Frame, app: &App, area: Rect) -> Rect {
                 let who = name.split_whitespace().next().unwrap_or(name).to_owned();
                 match (&m.attachment, m.body.is_empty()) {
                     (Some(a), true) => format!("{who} : 📎 {}", a.name),
-                    _ => format!("{who} : {}", m.body),
+                    _ => format!("{who} : {}", crate::format::plain(&m.body)),
                 }
             })
             .unwrap_or_default();
@@ -1482,6 +1485,36 @@ mod tests_rooms {
         assert_eq!(app.engine.verify(), Some(&Verify::Confirmed));
         app.command(Command::VerifyCancel);
         assert_eq!(app.engine.verify(), None);
+    }
+
+    #[test]
+    fn message_mis_en_forme_dans_la_carte() {
+        let mut app = app();
+        let room = app.room_id().clone();
+        let me = app.engine.me().clone();
+        app.engine
+            .receive(&room, me, "avant **Zorglub** après", None)
+            .unwrap();
+        app.sync_rooms();
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(110, 40)).unwrap();
+        terminal.draw(|f| super::draw(f, &mut app)).unwrap();
+        let buffer = terminal.backend().buffer();
+        let cells = buffer.content();
+        let screen: String = cells.iter().map(|c| c.symbol()).collect();
+        assert!(!screen.contains("**"), "les marqueurs ne s'affichent pas");
+        // Dernière occurrence : la carte (la première est l'aperçu de la liste).
+        let word: Vec<&str> = "Zorglub".split("").filter(|c| !c.is_empty()).collect();
+        let index = (0..cells.len() - word.len())
+            .rev()
+            .find(|&i| (0..word.len()).all(|k| cells[i + k].symbol() == word[k]))
+            .expect("texte affiché");
+        assert!(
+            cells[index]
+                .style()
+                .add_modifier
+                .contains(ratatui::style::Modifier::BOLD)
+        );
     }
 
     #[test]

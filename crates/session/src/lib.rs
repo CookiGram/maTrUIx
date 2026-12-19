@@ -926,7 +926,7 @@ async fn edit_message(client: &Client, room: &RoomId, target: &EventId, body: &s
     ) else {
         return;
     };
-    let content = RoomMessageEventContent::text_plain(body)
+    let content = RoomMessageEventContent::text_markdown(body)
         .make_replacement(ReplacementMetadata::new(target, None));
     let _ = room.send(content).await;
 }
@@ -1533,7 +1533,7 @@ fn mentions_me(mentions: Option<&Mentions>, body: &str, me: &Me) -> bool {
 async fn send(client: &Client, target: &Target, body: &str) -> Result<(), String> {
     let room_id = OwnedRoomId::try_from(target.room().0.as_str()).map_err(|e| e.to_string())?;
     let room = client.get_room(&room_id).ok_or("salon inconnu")?;
-    let mut content = RoomMessageEventContent::text_plain(body);
+    let mut content = RoomMessageEventContent::text_markdown(body);
     if let Target::Thread(_, root) = target {
         let root = OwnedEventId::try_from(root.0.as_str()).map_err(|e| e.to_string())?;
         content.relates_to = Some(Relation::Thread(Thread::without_fallback(root)));

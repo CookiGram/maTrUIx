@@ -14,6 +14,7 @@ Client [Matrix](https://matrix.org) pour le terminal [Rex](https://terminaltrove
 - **Tes vrais salons** : historique récent, nouveaux messages en direct, envoi dans un salon ou dans un fil (fils Matrix standard, compatibles Element).
 - **Conversations** : avatars du serveur (initiales à défaut), tri par dernière activité ou alphabétique, recherche par nom, filtre par espace.
 - **Messages** : modifications, réactions et suppressions affichées ; messages chiffrés lisibles après vérification de l’appareil par la clé de récupération d’Element.
+- **Mise en forme** : gras, italique, `code`, blocs de code, citations, listes et liens, à l’affichage comme à l’envoi (Markdown, comme dans Element).
 - **Pièces jointes** : images affichées dans la conversation (aperçu), fichiers, envoi d’un fichier ou d’une capture copiée.
 - **Modération du salon** : supprimer le message d’un autre quand mon niveau de pouvoir le permet (motif facultatif, journal local sans contenu).
 - **Lu/non-lu partagé** avec les autres clients (accusés de lecture Matrix, par conversation et par fil).

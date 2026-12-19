@@ -15,7 +15,7 @@ link = { path = "crates/link" }
 config = { path = "crates/config" }
 toml = "1.2.3"
 session = { path = "crates/session" }
-matrix-sdk = { version = "0.21.0", features = ["local-server"] }
+matrix-sdk = { version = "0.21.0", features = ["local-server", "markdown"] }
 libc = "0.2"
 mime = "0.3"
 futures-util = "0.3"

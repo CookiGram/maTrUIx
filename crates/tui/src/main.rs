@@ -7,6 +7,7 @@ mod app;
 mod avatars;
 mod cards;
 mod clipboard;
+mod format;
 mod notify;
 mod splash;
 mod ui;
