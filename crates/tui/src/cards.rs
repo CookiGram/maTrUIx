@@ -1,5 +1,5 @@
-//! Style « cartes » (A) : chaque message dans une carte arrondie, avatar à
-//! gauche, heure à droite ; les fils sous la carte, sur un rail coloré.
+//! Style « cartes » (A) : chaque message dans une carte à fond plein, avatar à
+//! gauche, nom et heure dans la carte ; les fils sous la carte, sur un rail coloré.
 
 use engine::{Message, Room, Target};
 use ratatui::style::{Modifier, Style};
@@ -7,17 +7,20 @@ use ratatui::text::{Line, Span};
 
 use crate::app::{App, Focus, LineKind, RoomUi};
 use crate::avatars::{AvatarSize, user_key};
-use crate::ui::{Timeline, color_of, pad_to, plural, separator, theme, truncate, wrap};
+use crate::ui::{Timeline, color_of, plural, separator, theme, truncate, wrap};
 
 /// Colonnes avant la carte : marqueur de sélection, avatar (4), espace.
 const CARD_X: usize = 6;
 /// Colonnes avant le contenu d'un fil : retrait + rail.
 const RAIL_X: usize = 7;
+/// Largeur maximale d'une carte, en colonnes.
+const MAX_CARD: usize = 90;
 
 pub fn build(app: &App, room: &Room, ui: &RoomUi, width: usize) -> Timeline {
     let mut t = Timeline::default();
-    let card_max = width.saturating_sub(CARD_X + 1).max(12);
-    let text_max = card_max - 4;
+    // Largeur plafonnée : au-delà, les lignes deviennent difficiles à lire.
+    let card_max = width.saturating_sub(CARD_X + 1).clamp(12, MAX_CARD);
+    let text_max = card_max - 3;
     let main = room.main();
     let first_unread =
         (0..main.len()).find(|&i| !room.is_main_read(i) || ui.fresh.contains(&main[i].id));
@@ -53,101 +56,112 @@ pub fn build(app: &App, room: &Room, ui: &RoomUi, width: usize) -> Timeline {
             Span::raw(" ")
         };
 
+        if !continuation && i > 0 {
+            t.push(LineKind::Blank(i), Line::raw(""));
+        }
+        t.header_line.push(t.lines.len());
         if !continuation {
-            if i > 0 {
-                t.push(LineKind::Blank(i), Line::raw(""));
-            }
-            t.header_line.push(t.lines.len());
             t.avatar(
                 t.lines.len(),
                 1,
                 user_key(&message.sender),
                 AvatarSize::Large,
             );
-            t.push(
-                LineKind::Header(i),
-                header(app, message, marker.clone(), is_new, width),
-            );
-        } else {
-            t.header_line.push(t.lines.len());
         }
 
-        // La carte.
+        // La carte : fond plein, bords adoucis par des demi-blocs, liseré à gauche
+        // (bleu si sélectionnée, jaune si nouvelle).
         let mine = &message.sender == app.engine.me();
-        let border = Style::new().fg(if focused {
+        let bg = match (selected, mine) {
+            (true, _) => theme::CARD_BG_SEL,
+            (false, true) => theme::OWN_CARD_BG,
+            (false, false) => theme::CARD_BG,
+        };
+        let edge = if focused {
             theme::ACCENT
+        } else if is_new {
+            theme::UNREAD
         } else if mine {
-            theme::OWN_BORDER
+            theme::OWN_EDGE
         } else {
-            theme::BORDER
-        });
-        let fill = Style::new().bg(if selected {
-            theme::CARD_BG_SEL
-        } else {
-            theme::CARD_BG
-        });
-        let body = wrap(&message.body, text_max);
-        let inner = body
-            .iter()
-            .map(|l| l.chars().count())
-            .max()
-            .unwrap_or(0)
-            .max(8);
+            bg
+        };
         let lead = vec![marker.clone(), Span::raw(" ".repeat(CARD_X - 1))];
+        let fill = Style::new().bg(bg);
+        let row = |content: Vec<Span<'static>>| -> Line<'static> {
+            let used = Line::from(content.clone()).width();
+            let mut spans = lead.clone();
+            spans.push(Span::styled("▌", Style::new().fg(edge).bg(bg)));
+            spans.push(Span::styled(" ", fill));
+            spans.extend(content);
+            spans.push(Span::styled(
+                " ".repeat(text_max.saturating_sub(used) + 1),
+                fill,
+            ));
+            Line::from(spans)
+        };
+        let mut top = lead.clone();
+        top.push(Span::styled("▄".repeat(card_max), Style::new().fg(bg)));
         let top_kind = if continuation {
             LineKind::Header(i)
         } else {
             LineKind::Body(i)
         };
-        let mut top = lead.clone();
-        top.push(Span::styled(format!("╭{}╮", "─".repeat(inner + 2)), border));
-        if continuation && is_new {
-            top.push(Span::styled(" ●", Style::new().fg(theme::UNREAD)));
-        }
         t.push(top_kind, Line::from(top));
-        for chunk in &body {
-            let mut spans = lead.clone();
-            spans.push(Span::styled("│", border));
-            spans.push(Span::styled(format!(" {} ", pad_to(chunk, inner)), fill));
-            spans.push(Span::styled("│", border));
-            t.push(LineKind::Body(i), Line::from(spans));
+        if !continuation {
+            t.push(
+                LineKind::Header(i),
+                row(header(app, message, is_new, text_max, bg)),
+            );
+        }
+        for chunk in wrap(&message.body, text_max) {
+            t.push(
+                LineKind::Body(i),
+                row(vec![Span::styled(
+                    chunk,
+                    Style::new().fg(theme::TEXT).bg(bg),
+                )]),
+            );
         }
         let mut bottom = lead.clone();
-        bottom.push(Span::styled(format!("╰{}╯", "─".repeat(inner + 2)), border));
+        bottom.push(Span::styled("▀".repeat(card_max), Style::new().fg(bg)));
         t.push(LineKind::Body(i), Line::from(bottom));
 
-        thread_section(app, room, ui, &mut t, i, message, selected, width);
+        // Le fil s'aligne sur la largeur de la carte.
+        let thread_width = (CARD_X + card_max).min(width);
+        thread_section(app, room, ui, &mut t, i, message, selected, thread_width);
     }
     t
 }
 
+/// Nom (et marque « nouveau ») à gauche, heure à droite, sur `width` colonnes.
 fn header(
     app: &App,
     message: &Message,
-    marker: Span<'static>,
     is_new: bool,
     width: usize,
-) -> Line<'static> {
+    bg: ratatui::style::Color,
+) -> Vec<Span<'static>> {
     let name = app.engine.display_name(&message.sender).to_owned();
-    let mut spans = vec![
-        marker,
-        Span::raw(" ".repeat(CARD_X - 1)),
-        Span::styled(
-            name,
-            Style::new()
-                .fg(color_of(&message.sender))
-                .add_modifier(Modifier::BOLD),
-        ),
-    ];
+    let mut spans = vec![Span::styled(
+        name,
+        Style::new()
+            .fg(color_of(&message.sender))
+            .bg(bg)
+            .add_modifier(Modifier::BOLD),
+    )];
     if is_new {
-        spans.push(Span::styled("  ● nouveau", Style::new().fg(theme::UNREAD)));
+        spans.push(Span::styled(
+            "  ● nouveau",
+            Style::new().fg(theme::UNREAD).bg(bg),
+        ));
     }
     let time = message.time_label();
     let used = Line::from(spans.clone()).width();
-    let pad = width.saturating_sub(used + time.chars().count() + 1).max(2);
-    spans.push(Span::raw(" ".repeat(pad)));
-    spans.push(Span::styled(time, Style::new().fg(theme::DIM)));
-    Line::from(spans)
+    let pad = width.saturating_sub(used + time.chars().count()).max(1);
+    spans.push(Span::styled(" ".repeat(pad), Style::new().bg(bg)));
+    spans.push(Span::styled(time, Style::new().fg(theme::DIM).bg(bg)));
+    spans
 }
 
 #[allow(clippy::too_many_arguments)]

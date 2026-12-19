@@ -24,9 +24,11 @@ pub mod theme {
     pub const DRAFT: Color = Color::Rgb(200, 130, 220);
     pub const DIM: Color = Color::Rgb(125, 131, 145);
     pub const BORDER: Color = Color::Rgb(72, 78, 94);
-    pub const OWN_BORDER: Color = Color::Rgb(130, 105, 170);
-    pub const CARD_BG: Color = Color::Rgb(33, 37, 46);
-    pub const CARD_BG_SEL: Color = Color::Rgb(44, 52, 68);
+    pub const TEXT: Color = Color::Rgb(222, 226, 234);
+    pub const OWN_EDGE: Color = Color::Rgb(150, 120, 200);
+    pub const CARD_BG: Color = Color::Rgb(40, 45, 57);
+    pub const OWN_CARD_BG: Color = Color::Rgb(47, 41, 64);
+    pub const CARD_BG_SEL: Color = Color::Rgb(52, 62, 84);
     pub const THREAD_BG: Color = Color::Rgb(27, 31, 40);
     pub const PANEL_SEL: Color = Color::Rgb(38, 48, 66);
     pub const KEY_BG: Color = Color::Rgb(58, 62, 76);
