@@ -106,6 +106,7 @@ pub fn login(
         let client = Client::builder()
             .homeserver_url(&config.server.homeserver)
             .sqlite_store(&dir, Some(&passphrase))
+            .handle_refresh_tokens()
             .build()
             .await
             .map_err(|e| format!("serveur : {e}"))?;
@@ -167,7 +168,14 @@ pub fn start(config: Config, apply: Apply) -> impl Fn(&Command) + Send + 'static
         // chargé et affichent l'erreur.
         let notify = Arc::clone(&apply);
         if let Err(e) = rt.block_on(run(config, apply, rx)) {
-            let text = format!("Serveur injoignable : {e}");
+            // Jeton refusé même après renouvellement : la session est finie,
+            // la prochaine ouverture repasse par la connexion SSO.
+            let text = if e.contains("M_UNKNOWN_TOKEN") || e.contains("refresh") {
+                forget_account();
+                "Session expirée : quitte (q) et relance pour te reconnecter.".to_owned()
+            } else {
+                format!("Serveur injoignable : {e}")
+            };
             notify(Box::new(move |engine| engine.set_notice(&text)));
         }
     });
@@ -187,6 +195,9 @@ async fn run(
     let client = Client::builder()
         .homeserver_url(&config.server.homeserver)
         .sqlite_store(store_dir()?, Some(&passphrase))
+        // Jetons d'accès MAS de courte durée : renouvelés automatiquement ;
+        // la nouvelle session est gardée dans le Trousseau (voir plus bas).
+        .handle_refresh_tokens()
         .build()
         .await
         .map_err(|e| e.to_string())?;
@@ -519,6 +530,17 @@ fn save_session(session: &OAuthSession) -> Result<(), String> {
 fn load_session() -> Result<OAuthSession, String> {
     let json = read_secret("session").map_err(|e| format!("session absente du Trousseau ({e})"))?;
     serde_json::from_str(&json).map_err(|e| e.to_string())
+}
+
+/// Retire le compte du fichier de configuration : la fenêtre suivante
+/// affichera l'écran de connexion.
+fn forget_account() {
+    if let Ok(path) = config::path()
+        && let Ok(Some(mut config)) = config::load(&path)
+    {
+        config.account = None;
+        let _ = config::save(&path, &config);
+    }
 }
 
 /// Écrit (ou remplace) un secret dans le Trousseau de session.
