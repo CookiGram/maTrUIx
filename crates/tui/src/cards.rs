@@ -1,11 +1,16 @@
-//! Style « cartes » (A) : chaque message dans une carte à fond plein, avatar à
-//! gauche, nom et heure dans la carte ; les fils sous la carte, sur un rail coloré.
+//! Mise en lignes de la conversation, dans l'un des trois styles :
+//! - « cartes » (par défaut) : chaque message dans une carte à fond plein,
+//!   avatar à gauche, nom et heure dans la carte ;
+//! - « bulles » : bulles à la largeur du texte, les miennes à droite ;
+//! - « flux aéré » : sans cadre, fond teinté seulement pour la sélection.
+//!
+//! Dans les trois, les fils restent sous leur message, sur un rail coloré.
 
 use engine::{Message, Room, Target};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 
-use crate::app::{App, Focus, LineKind, RoomUi};
+use crate::app::{App, Focus, LineKind, RoomUi, TimelineStyle};
 use crate::avatars::{AvatarSize, user_key};
 use crate::format;
 use crate::ui::{
@@ -74,24 +79,36 @@ pub fn build(app: &App, room: &Room, ui: &RoomUi, width: usize) -> Timeline {
             t.push(LineKind::Blank(i), Line::raw(""));
         }
         t.header_line.push(t.lines.len());
-        if !continuation {
-            // Aligné sur la ligne du nom (la ligne du haut est le bord de la carte).
+
+        // La carte : fond plein, bords adoucis par des demi-blocs, liseré à gauche
+        // (bleu si sélectionnée, jaune si nouvelle).
+        let mine = &message.sender == app.engine.me();
+        let flow = app.style == TimelineStyle::Flow;
+        let bubbles = app.style == TimelineStyle::Bubbles;
+        let bg = match (selected, mine, flow) {
+            (true, _, _) => theme::card_bg_sel(),
+            (false, _, true) => theme::timeline_bg(),
+            (false, true, false) => theme::own_card_bg(),
+            (false, false, false) => theme::card_bg(),
+        };
+        // Largeur du texte de ce message : celle de la carte, ou celle du
+        // contenu pour une bulle. Mes bulles sont poussées à droite.
+        let inner = if bubbles {
+            natural_width(app, message, is_new, text_max)
+        } else {
+            text_max
+        };
+        let shift = if bubbles && mine { text_max - inner } else { 0 };
+        let start = t.lines.len();
+        if !continuation && !(bubbles && mine) {
+            // Aligné sur la ligne du nom (sous le bord de la carte).
             t.avatar(
-                t.lines.len() + 1,
+                t.lines.len() + usize::from(!flow),
                 1,
                 user_key(&message.sender),
                 AvatarSize::Large,
             );
         }
-
-        // La carte : fond plein, bords adoucis par des demi-blocs, liseré à gauche
-        // (bleu si sélectionnée, jaune si nouvelle).
-        let mine = &message.sender == app.engine.me();
-        let bg = match (selected, mine) {
-            (true, _) => theme::card_bg_sel(),
-            (false, true) => theme::own_card_bg(),
-            (false, false) => theme::card_bg(),
-        };
         let edge = if focused {
             theme::accent()
         } else if is_new {
@@ -100,32 +117,35 @@ pub fn build(app: &App, room: &Room, ui: &RoomUi, width: usize) -> Timeline {
             // Couleur de l'auteur, la même que son avatar.
             color_of(&message.sender)
         };
-        let lead = vec![marker.clone(), Span::raw(" ".repeat(CARD_X - 1))];
+        // Flux aéré : liseré seulement pour la sélection et la nouveauté.
+        let edge_mark = if flow && !focused && !is_new {
+            " "
+        } else {
+            "▌"
+        };
+        let lead = vec![marker.clone(), Span::raw(" ".repeat(CARD_X - 1 + shift))];
         let fill = Style::new().bg(bg);
         let row = |content: Vec<Span<'static>>| -> Line<'static> {
             let used = Line::from(content.clone()).width();
             let mut spans = lead.clone();
-            spans.push(Span::styled("▌", Style::new().fg(edge).bg(bg)));
+            spans.push(Span::styled(edge_mark, Style::new().fg(edge).bg(bg)));
             spans.push(Span::styled(" ", fill));
             spans.extend(content);
             spans.push(Span::styled(
-                " ".repeat(text_max.saturating_sub(used) + 1),
+                " ".repeat(inner.saturating_sub(used) + 1),
                 fill,
             ));
             Line::from(spans)
         };
-        let mut top = lead.clone();
-        top.push(Span::styled("▄".repeat(card_max), Style::new().fg(bg)));
-        let top_kind = if continuation {
-            LineKind::Header(i)
-        } else {
-            LineKind::Body(i)
-        };
-        t.push(top_kind, Line::from(top));
+        if !flow {
+            let mut top = lead.clone();
+            top.push(Span::styled("▄".repeat(inner + 3), Style::new().fg(bg)));
+            t.push(LineKind::Body(i), Line::from(top));
+        }
         if !continuation {
             t.push(
                 LineKind::Header(i),
-                row(header(app, message, is_new, text_max, bg)),
+                row(header(app, message, is_new, inner, bg)),
             );
         }
         let body_style = if message.redacted {
@@ -137,14 +157,19 @@ pub fn build(app: &App, room: &Room, ui: &RoomUi, width: usize) -> Timeline {
             Style::new().fg(theme::text()).bg(bg)
         };
         if !message.body.is_empty() || message.attachment.is_none() {
-            for line in body_lines(&message.body, message.redacted, text_max) {
+            for line in body_lines(&message.body, message.redacted, inner) {
                 t.push(LineKind::Body(i), row(styled(line, body_style)));
             }
         }
         if let Some(a) = message.attachment.as_ref().filter(|_| !message.redacted) {
             if let Some(path) = &a.preview {
-                let size = preview_cells(a, text_max);
-                t.image(t.lines.len(), (CARD_X + 2) as u16, size, path.clone());
+                let size = preview_cells(a, inner);
+                t.image(
+                    t.lines.len(),
+                    (CARD_X + 2 + shift) as u16,
+                    size,
+                    path.clone(),
+                );
                 for _ in 0..size.1 {
                     t.push(LineKind::Body(i), row(Vec::new()));
                 }
@@ -152,7 +177,7 @@ pub fn build(app: &App, room: &Room, ui: &RoomUi, width: usize) -> Timeline {
             t.push(
                 LineKind::Body(i),
                 row(vec![Span::styled(
-                    truncate(&attachment_label(a), text_max),
+                    truncate(&attachment_label(a), inner),
                     Style::new().fg(theme::accent()).bg(bg),
                 )]),
             );
@@ -160,18 +185,45 @@ pub fn build(app: &App, room: &Room, ui: &RoomUi, width: usize) -> Timeline {
         if !message.reactions.is_empty() {
             t.push(
                 LineKind::Body(i),
-                row(reaction_spans(app, &message.reactions, text_max, bg)),
+                row(reaction_spans(app, &message.reactions, inner, bg)),
             );
         }
-        let mut bottom = lead.clone();
-        bottom.push(Span::styled("▀".repeat(card_max), Style::new().fg(bg)));
-        t.push(LineKind::Body(i), Line::from(bottom));
+        if !flow {
+            let mut bottom = lead.clone();
+            bottom.push(Span::styled("▀".repeat(inner + 3), Style::new().fg(bg)));
+            t.push(LineKind::Body(i), Line::from(bottom));
+        }
+        // Une ligne « en-tête » par message (lecture, clics), même sans nom.
+        if !t.kinds[start..].contains(&LineKind::Header(i)) {
+            t.kinds[start] = LineKind::Header(i);
+        }
 
         // Le fil s'aligne sur la largeur de la carte.
         let thread_width = (CARD_X + card_max).min(width);
         thread_section(app, room, ui, &mut t, i, message, selected, thread_width);
     }
     t
+}
+
+/// Largeur du contenu d'une bulle : la plus longue de ses lignes, dans la
+/// limite de `max`.
+fn natural_width(app: &App, message: &Message, is_new: bool, max: usize) -> usize {
+    use unicode_width::UnicodeWidthStr;
+    let reset = ratatui::style::Color::Reset;
+    let mut width = Line::from(header(app, message, is_new, 0, reset)).width();
+    for line in body_lines(&message.body, message.redacted, max) {
+        width = width.max(line.iter().map(|(t, _)| t.width()).sum());
+    }
+    if let Some(a) = &message.attachment {
+        width = width.max(attachment_label(a).width());
+        if a.preview.is_some() {
+            width = width.max(usize::from(preview_cells(a, max).0));
+        }
+    }
+    if !message.reactions.is_empty() {
+        width = width.max(Line::from(reaction_spans(app, &message.reactions, max, reset)).width());
+    }
+    width.clamp(12, max)
 }
 
 /// Texte d'un message mis en lignes, avec sa mise en forme (sauf un message

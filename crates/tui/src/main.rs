@@ -185,6 +185,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     app.live = live;
     if let Some(config) = &settings {
         app.room_order = config.display.room_order;
+        app.style = app::TimelineStyle::from_id(&config.display.style);
         app.config_path = Some(config_path.clone());
         app.sync_rooms();
         if app.pinned.is_none() && !app.rooms.is_empty() {
@@ -487,6 +488,7 @@ fn handle_key(app: &mut App, key: KeyEvent) {
         KeyCode::Char('/') if app.pinned.is_none() => app.start_search(),
         KeyCode::Char('V') if app.live => app.start_recovery(),
         KeyCode::Char('T') => app.next_theme(),
+        KeyCode::Char('S') => app.next_style(),
         KeyCode::Tab => app.toggle_focus(),
         KeyCode::F(5) if !app.live => app.demo_late_reply(),
         KeyCode::F(6) if !app.live => app.demo_new_message(),

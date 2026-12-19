@@ -38,6 +38,10 @@ pub struct Display {
     /// `"nord"`, `"gruvbox"`, `"dracula"`) ; vide : la palette par défaut.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub theme: String,
+    /// Style de la conversation : `"cartes"`, `"bulles"` ou `"flux"` ;
+    /// vide : les cartes.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub style: String,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -165,6 +169,7 @@ mod tests {
             display: Display {
                 room_order: RoomOrder::Alphabetical,
                 theme: "nord".into(),
+                style: "bulles".into(),
             },
         };
         save(&path, &config).unwrap();

@@ -965,7 +965,9 @@ fn draw_main(frame: &mut Frame, app: &mut App) {
     );
     let height = usize::from(inner.height);
     let mut t = match app.style {
-        TimelineStyle::Cards => cards::build(app, room, ui, usize::from(inner.width)),
+        TimelineStyle::Cards | TimelineStyle::Bubbles | TimelineStyle::Flow => {
+            cards::build(app, room, ui, usize::from(inner.width))
+        }
     };
     t.anchor_bottom(height);
 
@@ -1147,6 +1149,7 @@ fn draw_main(frame: &mut Frame, app: &mut App) {
                 ("/", "chercher"),
                 ("e", "espace"),
                 ("s", "tri"),
+                ("S T", "style, thème"),
                 ("q", "quitter"),
             ],
             Focus::Timeline => &[
@@ -1493,6 +1496,38 @@ mod tests_rooms {
                 .add_modifier
                 .contains(ratatui::style::Modifier::BOLD)
         );
+    }
+
+    #[test]
+    fn trois_styles_de_conversation() {
+        use crate::app::TimelineStyle;
+        let mut app = app();
+        let room = app.room_id().clone();
+        let me = app.engine.me().clone();
+        app.engine.receive(&room, me, "Mabulle", None).unwrap();
+        app.sync_rooms();
+        let mut column = |style| {
+            app.style = style;
+            let mut terminal =
+                ratatui::Terminal::new(ratatui::backend::TestBackend::new(140, 40)).unwrap();
+            terminal.draw(|f| super::draw(f, &mut app)).unwrap();
+            let buffer = terminal.backend().buffer().clone();
+            let cells = buffer.content();
+            let word = ["M", "a", "b", "u", "l", "l", "e"];
+            let index = (0..cells.len() - word.len())
+                .rev()
+                .find(|&i| (0..word.len()).all(|k| cells[i + k].symbol() == word[k]))
+                .expect("message affiché");
+            let screen: String = cells.iter().map(|c| c.symbol()).collect();
+            (index % usize::from(buffer.area.width), screen)
+        };
+        let (cards, screen) = column(TimelineStyle::Cards);
+        assert!(screen.contains('▄'));
+        let (bubbles, _) = column(TimelineStyle::Bubbles);
+        let (flow, _) = column(TimelineStyle::Flow);
+        // Ma bulle est poussée à droite ; cartes et flux restent à gauche.
+        assert!(bubbles > cards + 20, "cartes {cards}, bulles {bubbles}");
+        assert_eq!(flow, cards);
     }
 
     #[test]

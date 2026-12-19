@@ -16,6 +16,42 @@ use crate::avatars::Avatars;
 pub enum TimelineStyle {
     #[default]
     Cards,
+    Bubbles,
+    Flow,
+}
+
+impl TimelineStyle {
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Cards => "cartes",
+            Self::Bubbles => "bulles",
+            Self::Flow => "flux",
+        }
+    }
+
+    pub fn from_id(id: &str) -> Self {
+        match id {
+            "bulles" => Self::Bubbles,
+            "flux" => Self::Flow,
+            _ => Self::Cards,
+        }
+    }
+
+    fn next(self) -> Self {
+        match self {
+            Self::Cards => Self::Bubbles,
+            Self::Bubbles => Self::Flow,
+            Self::Flow => Self::Cards,
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Cards => "cartes",
+            Self::Bubbles => "bulles",
+            Self::Flow => "flux aéré",
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -383,6 +419,20 @@ impl App {
 
     /// Passe d'un ordre à l'autre ; le salon choisi reste choisi. Gardé dans
     /// le fichier de configuration s'il existe.
+    /// `S` : style de conversation suivant, gardé dans la configuration.
+    pub fn next_style(&mut self) {
+        self.style = self.style.next();
+        self.status = format!("Style : {} (S pour le suivant)", self.style.label());
+        if let Some(path) = &self.config_path
+            && let Ok(Some(mut config)) = config::load(path)
+        {
+            config.display.style = self.style.id().to_owned();
+            if config::save(path, &config).is_err() {
+                self.status.push_str(" (préférence non enregistrée)");
+            }
+        }
+    }
+
     /// `T` : palette de couleurs suivante, gardée dans la configuration.
     pub fn next_theme(&mut self) {
         let palette = crate::theme::next();

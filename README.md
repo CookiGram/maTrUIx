@@ -52,6 +52,7 @@ Au premier lancement, l’assistant demande le nom de ton serveur, puis ouvre la
 | `/` | chercher une conversation par son nom |
 | `s` | trier : dernière active en haut, ou alphabétique |
 | `e` | espace suivant (filtre de la liste), puis toutes les conversations |
+| `S` | style de conversation suivant : cartes, bulles (les miennes à droite), flux aéré (gardé dans la configuration) |
 | `T` | thème suivant : Bleu nuit, Catppuccin Mocha, Tokyo Night, Nord, Gruvbox, Dracula (gardé dans la configuration) |
 | `V` | vérifier cet appareil : clé de récupération, ou Tab pour comparer des emoji avec Element |
 | `Entrée` | ouvrir la conversation ; déplier ou replier un fil |
