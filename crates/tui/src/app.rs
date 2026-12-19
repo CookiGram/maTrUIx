@@ -134,6 +134,7 @@ impl App {
             Backend::Local(host) => {
                 host.handle(&action);
                 self.engine = host.engine.clone();
+                self.sync_rooms();
             }
         }
     }
@@ -151,22 +152,49 @@ impl App {
         // Rien n'est réécrit à l'écran si l'image ne change pas (ratatui ne
         // réécrit que les cellules modifiées).
         self.engine = update.engine;
+        self.sync_rooms();
         true
     }
 
+    /// Suit la liste des salons du moteur : avec un vrai serveur, elle arrive
+    /// après le démarrage (et peut s'allonger). Le salon affiché reste le même.
+    fn sync_rooms(&mut self) {
+        let ids: Vec<RoomId> = self.engine.rooms().into_iter().map(|r| r.id).collect();
+        if ids == self.rooms {
+            return;
+        }
+        let current = self.rooms.get(self.current).cloned();
+        let was_empty = self.rooms.is_empty();
+        self.rooms = ids;
+        self.current = current
+            .and_then(|c| self.rooms.iter().position(|r| *r == c))
+            .unwrap_or(0);
+        if was_empty && !self.rooms.is_empty() {
+            match self.pinned.clone() {
+                Some(target) => {
+                    self.status.clear();
+                    self.open_target(&target);
+                }
+                None => self.select_room(0),
+            }
+        }
+    }
+
+    /// Salon affiché ; tant qu'aucun salon n'est chargé, un identifiant vide.
     pub fn room_id(&self) -> &RoomId {
-        &self.rooms[self.current]
+        static NONE: std::sync::LazyLock<RoomId> =
+            std::sync::LazyLock::new(|| RoomId(String::new()));
+        self.rooms.get(self.current).unwrap_or(&NONE)
     }
 
     pub fn room_ui(&self) -> &RoomUi {
-        &self.ui[self.room_id()]
+        static EMPTY: std::sync::LazyLock<RoomUi> = std::sync::LazyLock::new(RoomUi::default);
+        self.ui.get(self.room_id()).unwrap_or(&EMPTY)
     }
 
     fn room_ui_mut(&mut self) -> &mut RoomUi {
         let id = self.room_id().clone();
-        self.ui
-            .get_mut(&id)
-            .expect("état de vue créé à l'ouverture du salon")
+        self.ui.entry(id).or_default()
     }
 
     fn main_len(&self) -> usize {
@@ -196,7 +224,9 @@ impl App {
         self.composer = None;
         let id = self.room_id().clone();
         if !self.ui.contains_key(&id) {
-            let room = self.engine.room(&id).expect("salon connu");
+            let Some(room) = self.engine.room(&id) else {
+                return;
+            };
             let len = room.main().len();
             let first_unread = (0..len).find(|&i| !room.is_main_read(i));
             let state = RoomUi {
@@ -327,7 +357,7 @@ impl App {
             return;
         }
         let next = self.current.saturating_add_signed(delta);
-        self.select_room(next.min(self.rooms.len() - 1));
+        self.select_room(next.min(self.rooms.len().saturating_sub(1)));
     }
 
     pub fn move_selection(&mut self, delta: isize) {

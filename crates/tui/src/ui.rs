@@ -496,9 +496,33 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         draw_rooms(frame, app, left)
     };
 
-    // Conversation affichée.
+    // Conversation affichée ; avec un vrai serveur, les salons arrivent après
+    // la première synchronisation.
     let room_id = app.room_id().clone();
-    let room = app.engine.room(&room_id).expect("salon connu");
+    let Some(room) = app.engine.room(&room_id) else {
+        let block = panel(String::new(), false, theme::TIMELINE_BG);
+        let inner = block.inner(timeline_area);
+        frame.render_widget(block, timeline_area);
+        let text = if app.engine.me().0.is_empty() {
+            "Connexion au serveur…"
+        } else {
+            "Chargement de tes salons…"
+        };
+        frame.render_widget(
+            Paragraph::new(Line::styled(text, Style::new().fg(theme::DIM)))
+                .alignment(ratatui::layout::Alignment::Center),
+            Rect::new(inner.x, inner.y + inner.height / 2, inner.width, 1),
+        );
+        frame.render_widget(
+            Paragraph::new(Line::styled(
+                format!(" {}", app.status),
+                Style::new().fg(theme::DIM),
+            )),
+            footer,
+        );
+        app.geometry.rooms_inner = rooms_inner;
+        return;
+    };
     let ui = app.room_ui();
     let block = panel(
         String::new(),
@@ -707,10 +731,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     app.geometry.timeline_inner = inner;
     app.geometry.kinds = t.kinds;
     app.geometry.scroll = scroll;
-    let ui = app
-        .ui
-        .get_mut(&room_id)
-        .expect("état de vue créé à l'ouverture du salon");
+    let ui = app.ui.entry(room_id).or_default();
     ui.scroll = scroll;
     ui.scroll_to = None;
     ui.anchor = anchor;

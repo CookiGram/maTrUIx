@@ -76,6 +76,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let open = parse_args(args.into_iter())?;
 
     let mut terminal = ratatui::init();
+    // En cas de plantage, rendre un terminal propre (souris, clavier, écran)
+    // avant d'afficher le message, sinon le shell se remplit d'événements souris.
+    let previous = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let _ = execute!(stdout(), DisableMouseCapture, PopKeyboardEnhancementFlags);
+        ratatui::restore();
+        previous(info);
+    }));
     // Détecte le protocole d'image du terminal (kitty dans Rex), sinon demi-blocs.
     // Images kitty compressées (o=z) si le terminal le gère : le grand logo de
     // l'ouverture (aplats de couleur) passe beaucoup plus vite. (La mémoire
