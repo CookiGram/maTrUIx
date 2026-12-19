@@ -24,6 +24,7 @@ use ratatui::crossterm::event::{
 use ratatui::crossterm::execute;
 use ratatui::crossterm::terminal::supports_keyboard_enhancement;
 use ratatui_image::picker::Picker;
+use ratatui_image::picker::cap_parser::QueryStdioOptions;
 
 use app::{App, Backend, Focus};
 
@@ -72,7 +73,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let mut terminal = ratatui::init();
     // Détecte le protocole d'image du terminal (kitty dans Rex), sinon demi-blocs.
-    let picker = Picker::from_query_stdio().unwrap_or_else(|_| Picker::halfblocks());
+    // Images kitty compressées (o=z) si le terminal le gère : le grand logo de
+    // l'ouverture (aplats de couleur) passe beaucoup plus vite. (La mémoire
+    // partagée, essayée, n'est pas gérée par Rex.)
+    let options = QueryStdioOptions {
+        kitty_compression: true,
+        ..QueryStdioOptions::default()
+    };
+    let picker =
+        Picker::from_query_stdio_with_options(options).unwrap_or_else(|_| Picker::halfblocks());
     let title = open.clone();
     let mut app = App::new(engine, backend, open, avatars::Avatars::load(&picker));
     if let Some(warning) = warning {
