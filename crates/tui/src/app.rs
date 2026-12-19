@@ -181,6 +181,10 @@ pub struct App {
     /// Recherche dans la conversation affichée (`/` dans la conversation) :
     /// texte cherché et rang du résultat affiché.
     pub find: Option<(String, usize)>,
+    /// Fenêtre des membres du salon (`w`) : rang choisi.
+    pub members: Option<usize>,
+    /// Message direct demandé : la conversation s'ouvre dès qu'elle existe.
+    pub pending_direct: Option<engine::UserId>,
     /// Liens du message choisi, quand il y en a plusieurs (`u`).
     pub links: Option<Vec<String>>,
     /// Modification ou suppression en cours de confirmation.
@@ -236,6 +240,8 @@ impl App {
             reaction_text: String::new(),
             links: None,
             find: None,
+            members: None,
+            pending_direct: None,
             pending: None,
             quoting: None,
             help: false,
@@ -294,7 +300,83 @@ impl App {
         self.engine = update.engine;
         self.sync_rooms();
         self.follow_history();
+        self.open_pending_direct();
         true
+    }
+
+    /// Membres du salon affiché : la liste du serveur, sinon les auteurs des
+    /// messages ; moi en dernier, les autres par nom.
+    pub fn room_members(&self) -> Vec<engine::UserId> {
+        let Some(room) = self.engine.room(self.room_id()) else {
+            return Vec::new();
+        };
+        let mut members = room.members.clone();
+        if members.is_empty() {
+            for message in room.main() {
+                for sender in std::iter::once(&message.sender)
+                    .chain(room.thread(&message.id).iter().map(|r| &r.sender))
+                {
+                    if !members.contains(sender) {
+                        members.push(sender.clone());
+                    }
+                }
+            }
+        }
+        let me = self.engine.me().clone();
+        members.sort_by_cached_key(|u| (*u == me, fold(self.engine.display_name(u))));
+        members
+    }
+
+    pub fn start_members(&mut self) {
+        self.members = Some(0);
+    }
+
+    pub fn members_move(&mut self, delta: isize) {
+        let len = self.room_members().len();
+        if let Some(pick) = &mut self.members
+            && len > 0
+        {
+            *pick = (*pick as isize + delta).clamp(0, len as isize - 1) as usize;
+        }
+    }
+
+    /// Entrée dans la fenêtre des membres : message direct avec la personne.
+    pub fn members_open(&mut self) {
+        let Some(pick) = self.members.take() else {
+            return;
+        };
+        let Some(user) = self.room_members().get(pick).cloned() else {
+            return;
+        };
+        if user == *self.engine.me() {
+            return;
+        }
+        self.pending_direct = Some(user.clone());
+        self.status = format!(
+            "Ouverture de la conversation avec {}…",
+            self.engine.display_name(&user)
+        );
+        self.act(Action::Engine(Command::OpenDirect { user }));
+        self.open_pending_direct();
+    }
+
+    /// Sélectionne le message direct demandé dès qu'il est connu.
+    fn open_pending_direct(&mut self) {
+        let Some(user) = &self.pending_direct else {
+            return;
+        };
+        let Some(room) = self.engine.direct_room(user).cloned() else {
+            return;
+        };
+        self.pending_direct = None;
+        self.space = None;
+        self.search = None;
+        let rooms = self.visible_rooms();
+        if let Some(index) = rooms.iter().position(|r| r.id == room) {
+            self.select_room(index);
+            self.focus = Focus::Timeline;
+            self.status.clear();
+        }
     }
 
     /// Des messages plus anciens arrivés en tête décalent les rangs : la

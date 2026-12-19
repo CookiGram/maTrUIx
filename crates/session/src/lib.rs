@@ -18,6 +18,7 @@ use engine::{
     UserId, Verify,
 };
 use futures_util::StreamExt;
+use matrix_sdk::RoomMemberships;
 use matrix_sdk::attachment::AttachmentConfig;
 use matrix_sdk::authentication::oauth::OAuthSession;
 use matrix_sdk::authentication::oauth::registration::{
@@ -359,6 +360,17 @@ async fn run(
                         let _ = joined.send(content).await;
                     }
                 }
+                Command::OpenDirect { user } => {
+                    let Ok(id) = matrix_sdk::ruma::OwnedUserId::try_from(user.0.as_str()) else {
+                        continue;
+                    };
+                    if sender.get_dm_room(&id).is_none()
+                        && let Err(e) = sender.create_dm(&id).await
+                    {
+                        let text = format!("Message direct impossible : {e}");
+                        recovering(Box::new(move |engine| engine.set_notice(&text)));
+                    }
+                }
                 Command::SetMuted { room, muted } => {
                     let Ok(id) = OwnedRoomId::try_from(room.0.as_str()) else {
                         continue;
@@ -531,7 +543,30 @@ async fn upsert_room(room: &Room, apply: &Apply) {
         _ => false,
     };
     let muted = is_muted(room).await;
+    // Membres présents (noms connus du moteur), et la personne d'un message direct.
+    let mut members = Vec::new();
+    let mut names = Vec::new();
+    if let Ok(list) = room.members_no_sync(RoomMemberships::JOIN).await {
+        for member in list {
+            let user = UserId(member.user_id().to_string());
+            names.push((user.clone(), member.name().to_owned()));
+            members.push(user);
+        }
+    }
+    let direct = if room.is_direct().await.unwrap_or(false) {
+        room.direct_targets()
+            .iter()
+            .find_map(|t| t.as_user_id().map(|u| UserId(u.to_string())))
+    } else {
+        None
+    };
     apply(Box::new(move |e| {
+        for (user, name) in names {
+            if e.display_name(&user) != name {
+                e.add_member(user, &name);
+            }
+        }
+        e.set_members(&id, members, direct);
         e.upsert_room(id.clone(), &name, &topic);
         e.set_moderator(&id, moderator);
         e.set_invite(&id, &name, None);

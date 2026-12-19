@@ -155,6 +155,12 @@ pub struct Room {
     /// Alertes coupées pour ce salon (réglage Matrix, partagé avec Element).
     #[serde(default)]
     pub muted: bool,
+    /// Membres du salon (vide : inconnus, on se fie aux auteurs des messages).
+    #[serde(default)]
+    pub members: Vec<UserId>,
+    /// Message direct : la personne avec qui.
+    #[serde(default)]
+    pub direct: Option<UserId>,
 }
 
 impl Room {
@@ -171,6 +177,8 @@ impl Room {
             history_complete: false,
             invite: None,
             muted: false,
+            members: Vec::new(),
+            direct: None,
             activity: 0,
             recent: 0,
         }
@@ -352,6 +360,10 @@ pub enum Command {
         body: String,
         reply_to: EventId,
     },
+    /// Ouvrir un message direct avec cette personne (créé s'il n'existe pas).
+    OpenDirect {
+        user: UserId,
+    },
     /// Couper (ou rétablir) les alertes de ce salon.
     SetMuted {
         room: RoomId,
@@ -525,6 +537,23 @@ impl Engine {
                     && let Some(m) = room.find_mut(&id)
                 {
                     m.reply_to = Some(reply_to.clone());
+                }
+                Ok(())
+            }
+            // En maquette, le salon direct est créé sur place ; en réel, par
+            // le serveur (il arrive avec la synchronisation).
+            Command::OpenDirect { user } => {
+                if self.direct_room(user).is_none()
+                    && self.rooms.iter().all(|r| r.id.0.ends_with(":fictif"))
+                {
+                    let name = self.display_name(user).to_owned();
+                    let id = RoomId(format!("!direct-{}:fictif", user.0.trim_start_matches('@')));
+                    let mut room = Room::new(id, name);
+                    room.history_complete = true;
+                    room.members = vec![self.me.clone(), user.clone()];
+                    room.direct = Some(user.clone());
+                    self.rooms.push(room);
+                    self.revision += 1;
                 }
                 Ok(())
             }
@@ -903,6 +932,25 @@ impl Engine {
     }
 
     /// Droit de supprimer les messages des autres dans ce salon.
+    /// Membres d'un salon, et la personne si c'est un message direct.
+    pub fn set_members(&mut self, room: &RoomId, members: Vec<UserId>, direct: Option<UserId>) {
+        if let Ok(room) = self.room_mut(room)
+            && (room.members != members || room.direct != direct)
+        {
+            room.members = members;
+            room.direct = direct;
+            self.revision += 1;
+        }
+    }
+
+    /// Salon de message direct avec cette personne, s'il existe.
+    pub fn direct_room(&self, user: &UserId) -> Option<&RoomId> {
+        self.rooms
+            .iter()
+            .find(|r| r.direct.as_ref() == Some(user) && r.invite.is_none())
+            .map(|r| &r.id)
+    }
+
     pub fn set_muted(&mut self, room: &RoomId, muted: bool) {
         if let Ok(room) = self.room_mut(room)
             && room.muted != muted

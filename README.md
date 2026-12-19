@@ -58,6 +58,7 @@ Au premier lancement, l’assistant demande le nom de ton serveur, puis ouvre la
 | `e` | espace suivant (filtre de la liste), puis toutes les conversations |
 | `?` | tous les raccourcis |
 | `y` | copier le texte du message choisi |
+| `w` | membres du salon ; Entrée ouvre (ou crée) un message direct |
 | `M` | couper ou rétablir les alertes du salon (🔕, réglage partagé avec Element) |
 | `S` | style de conversation suivant : cartes, bulles (les miennes à droite), flux aéré (gardé dans la configuration) |
 | `T` | thème suivant : Bleu nuit, Catppuccin Mocha, Tokyo Night, Nord, Gruvbox, Dracula (gardé dans la configuration) |

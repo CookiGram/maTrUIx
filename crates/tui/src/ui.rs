@@ -384,8 +384,8 @@ fn draw_room_band(frame: &mut Frame, app: &App, room: &engine::Room, area: Rect)
     frame.render_widget(Block::new().style(Style::new().bg(bg)), area);
 
     // Membres : auteurs des messages et des réponses, dans l'ordre d'apparition.
-    let mut members: Vec<&UserId> = Vec::new();
-    for message in room.main() {
+    let mut members: Vec<&UserId> = room.members.iter().collect();
+    for message in room.main().iter().filter(|_| room.members.is_empty()) {
         for sender in std::iter::once(&message.sender)
             .chain(room.thread(&message.id).iter().map(|r| &r.sender))
         {
@@ -652,6 +652,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     draw_recovery(frame, app);
     draw_verify(frame, app);
     draw_links(frame, app);
+    draw_members(frame, app);
     draw_find(frame, app);
     draw_help(frame, app);
 }
@@ -707,6 +708,7 @@ const HELP: &[(&str, &[(&str, &str)])] = &[
             ("s  e", "tri des salons / espace suivant"),
             ("S  T", "style de conversation / thème suivant"),
             ("M", "couper / rétablir les alertes du salon"),
+            ("w", "membres du salon, message direct"),
             ("V", "vérifier cet appareil (clé ou emoji)"),
             ("q", "quitter"),
         ],
@@ -893,6 +895,72 @@ fn draw_reactions(frame: &mut Frame, app: &App) {
     let inner = block.inner(card);
     frame.render_widget(block, card);
     frame.render_widget(Paragraph::new(vec![line, typed]), inner);
+}
+
+/// Membres du salon (`w`) ; Entrée ouvre un message direct.
+fn draw_members(frame: &mut Frame, app: &App) {
+    let Some(pick) = app.members else { return };
+    let members = app.room_members();
+    let me = app.engine.me();
+    let area = frame.area();
+    let height = (members.len() as u16 + 4)
+        .min(area.height.saturating_sub(4))
+        .max(5);
+    let visible = usize::from(height.saturating_sub(4));
+    let first = pick.saturating_sub(visible.saturating_sub(1));
+    let mut lines = vec![Line::styled(
+        format!(" {}", plural(members.len(), "membre", "membres")),
+        Style::new().fg(theme::dim()),
+    )];
+    for (i, user) in members.iter().enumerate().skip(first).take(visible) {
+        let chosen = i == pick;
+        let bg = if chosen {
+            theme::card_bg_sel()
+        } else {
+            theme::card_bg()
+        };
+        let mut spans = vec![
+            Span::styled(" ● ", Style::new().fg(color_of(user)).bg(bg)),
+            Span::styled(
+                app.engine.display_name(user).to_owned(),
+                Style::new()
+                    .fg(theme::text())
+                    .bg(bg)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(
+                format!("  {}", user.0),
+                Style::new().fg(theme::dim()).bg(bg),
+            ),
+        ];
+        if user == me {
+            spans.push(Span::styled(
+                "  (moi)",
+                Style::new().fg(theme::dim()).bg(bg),
+            ));
+        }
+        lines.push(Line::from(spans));
+    }
+    lines.push(Line::styled(
+        " ↑↓ choisir · Entrée : message direct · Échap",
+        Style::new().fg(theme::dim()),
+    ));
+    let width = area.width.saturating_sub(4).min(70);
+    let card = Rect::new(
+        area.x + area.width.saturating_sub(width) / 2,
+        area.y + area.height.saturating_sub(height) / 2,
+        width,
+        height,
+    );
+    frame.render_widget(ratatui::widgets::Clear, card);
+    let block = Block::bordered()
+        .border_type(BorderType::Rounded)
+        .title(" Membres ")
+        .border_style(Style::new().fg(theme::accent()))
+        .style(Style::new().bg(theme::card_bg()));
+    let inner = block.inner(card);
+    frame.render_widget(block, card);
+    frame.render_widget(Paragraph::new(lines), inner);
 }
 
 /// Barre de recherche dans la conversation.
@@ -1950,6 +2018,31 @@ mod tests_rooms {
         assert_eq!(app.room_ui().selected, first);
         app.find_edit(|q| q.push_str("zzzintrouvable"));
         assert!(app.find_matches().is_empty());
+    }
+
+    #[test]
+    fn membres_et_message_direct() {
+        let mut app = app();
+        app.start_members();
+        let members = app.room_members();
+        assert!(members.len() >= 2);
+        // Moi en dernier : la première personne est quelqu'un d'autre.
+        assert_ne!(&members[0], app.engine.me());
+        let other = members[0].clone();
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(120, 40)).unwrap();
+        terminal.draw(|f| super::draw(f, &mut app)).unwrap();
+        app.members_open();
+        let room = app.engine.direct_room(&other).cloned().unwrap();
+        assert_eq!(app.room_id(), &room);
+        // Une deuxième demande rouvre le même salon.
+        let count = app.engine.rooms().len();
+        app.start_members();
+        app.members = Some(0);
+        assert!(app.room_members().contains(&other));
+        app.pending_direct = Some(other.clone());
+        app.command(engine::Command::OpenDirect { user: other });
+        assert_eq!(app.engine.rooms().len(), count);
     }
 
     #[test]
