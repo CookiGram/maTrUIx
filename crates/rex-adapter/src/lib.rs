@@ -139,18 +139,20 @@ pub fn open(target: &Target, command: &[String], switch: bool) -> Result<Opened,
     Ok(Opened::Created)
 }
 
-/// Ouvre une adresse dans le navigateur de la machine où tourne Rex (`rex open`) ;
-/// hors de Rex, avec `open` de macOS.
+/// Ouvre une adresse dans le navigateur : par `rex open` (navigateur de la
+/// machine où tourne Rex, même à distance) ; si Rex refuse (option « Remote
+/// Control » désactivée) ou hors de Rex, avec `open` de macOS.
 pub fn open_url(url: &str) -> Result<(), RexError> {
-    let mut command = match rex_bin() {
-        Ok(rex) => {
-            let mut c = Command::new(rex);
-            c.arg("open");
-            c
-        }
-        Err(_) => Command::new("/usr/bin/open"),
-    };
-    let output = command
+    if let Ok(rex) = rex_bin()
+        && Command::new(rex)
+            .arg("open")
+            .arg(url)
+            .output()
+            .is_ok_and(|o| o.status.success())
+    {
+        return Ok(());
+    }
+    let output = Command::new("/usr/bin/open")
         .arg(url)
         .output()
         .map_err(|e| RexError::Command(e.to_string()))?;
