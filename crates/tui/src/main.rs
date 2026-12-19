@@ -49,6 +49,25 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let open = parse_args(args.into_iter())?;
 
+    let mut terminal = ratatui::init();
+    // Détecte le protocole d'image du terminal (kitty dans Rex), sinon demi-blocs.
+    // Images kitty compressées (o=z) si le terminal le gère : le grand logo de
+    // l'ouverture (aplats de couleur) passe beaucoup plus vite. (La mémoire
+    // partagée, essayée, n'est pas gérée par Rex.)
+    let options = QueryStdioOptions {
+        kitty_compression: true,
+        ..QueryStdioOptions::default()
+    };
+    let picker =
+        Picker::from_query_stdio_with_options(options).unwrap_or_else(|_| Picker::halfblocks());
+    // Écran d'ouverture (fenêtre principale seulement) : le cochon s'affiche tout
+    // de suite, le chargement se fait derrière, puis la pluie révèle l'interface.
+    let splash = if open.is_none() {
+        splash::Splash::show(&mut terminal, &picker)?
+    } else {
+        None
+    };
+
     // Moteur partagé : s'y connecter, en le démarrant au besoin.
     let (wake_tx, wake_rx) = mpsc::channel::<Wake>();
     let start = vec![
@@ -71,34 +90,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     };
 
-    let mut terminal = ratatui::init();
-    // Détecte le protocole d'image du terminal (kitty dans Rex), sinon demi-blocs.
-    // Images kitty compressées (o=z) si le terminal le gère : le grand logo de
-    // l'ouverture (aplats de couleur) passe beaucoup plus vite. (La mémoire
-    // partagée, essayée, n'est pas gérée par Rex.)
-    let options = QueryStdioOptions {
-        kitty_compression: true,
-        ..QueryStdioOptions::default()
-    };
-    let picker =
-        Picker::from_query_stdio_with_options(options).unwrap_or_else(|_| Picker::halfblocks());
     let title = open.clone();
     let mut app = App::new(engine, backend, open, avatars::Avatars::load(&picker));
     if let Some(warning) = warning {
         app.status = warning;
     }
-    // Écran d'ouverture de la fenêtre principale (pas pour un onglet).
-    if app.pinned.is_none() {
-        splash::play(&mut terminal, &app)?;
-    }
-    // Touches et souris lues dans un fil à part, après la détection d'image.
-    std::thread::spawn(move || {
-        while let Ok(event) = event::read() {
-            if wake_tx.send(Wake::Term(event)).is_err() {
-                break;
-            }
-        }
-    });
+    // Questions au terminal avant de lancer le fil qui lit les touches : ce fil
+    // garderait la lecture et la question attendrait sa limite (2 s, écran figé).
     execute!(stdout(), EnableMouseCapture)?;
     // Protocole clavier de kitty (géré par Rex) : distingue Ctrl+O de Ctrl+Maj+O.
     let enhanced = matches!(supports_keyboard_enhancement(), Ok(true));
@@ -108,6 +106,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES)
         );
     }
+    if let Some(splash) = splash {
+        splash.rain(&mut terminal, &mut app)?;
+    }
+    // Touches et souris lues dans un fil à part, après la détection d'image.
+    std::thread::spawn(move || {
+        while let Ok(event) = event::read() {
+            if wake_tx.send(Wake::Term(event)).is_err() {
+                break;
+            }
+        }
+    });
     // Titre de l'onglet (sauvegardé puis restauré) et couleur de fond par défaut
     // du terminal, pour que la marge de la fenêtre Rex prenne la couleur de l'appli.
     // Commande qui relance cette fenêtre sur la même cible après un redémarrage de Rex.

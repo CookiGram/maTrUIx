@@ -51,15 +51,27 @@ pub struct Avatars {
 impl Avatars {
     /// Prépare chaque avatar une fois, dans les deux tailles, pour le protocole détecté.
     pub fn load(picker: &Picker) -> Self {
+        Self::prepare(
+            picker,
+            |key| key != "logo",
+            &[AvatarSize::Large, AvatarSize::Small],
+        )
+    }
+
+    /// Le logo seul, pour l'écran d'ouverture : prêt avant tout le reste.
+    pub fn logo(picker: &Picker) -> Self {
+        Self::prepare(
+            picker,
+            |key| key == "logo",
+            &[AvatarSize::Splash, AvatarSize::Logo],
+        )
+    }
+
+    fn prepare(picker: &Picker, keep: impl Fn(&str) -> bool, sizes: &[AvatarSize]) -> Self {
         let mut images = HashMap::new();
-        for (key, bytes) in ASSETS {
+        for (key, bytes) in ASSETS.into_iter().filter(|(key, _)| keep(key)) {
             let Ok(image) = image::load_from_memory(bytes) else {
                 continue;
-            };
-            let sizes: &[AvatarSize] = if key == "logo" {
-                &[AvatarSize::Logo, AvatarSize::Splash]
-            } else {
-                &[AvatarSize::Large, AvatarSize::Small]
             };
             for &size in sizes {
                 let (w, h) = size.cells();
