@@ -6,6 +6,11 @@ edition.workspace = true
 license.workspace = true
 publish.workspace = true
 
+# Le paquet garde son nom (cargo run -p tui) ; le programme s'appelle matruix.
+[[bin]]
+name = "matruix"
+path = "src/main.rs"
+
 [dependencies]
 engine.workspace = true
 link.workspace = true

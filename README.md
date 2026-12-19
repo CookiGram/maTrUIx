@@ -42,7 +42,7 @@ Dans un onglet Rex :
 
 ```sh
 cargo build                 # la première compilation prend quelques minutes
-target/debug/tui
+target/debug/matruix
 ```
 
 Au premier lancement, l’assistant demande le nom de ton serveur, puis ouvre la connexion dans le navigateur.
