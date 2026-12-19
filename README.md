@@ -53,6 +53,8 @@ Au premier lancement, l’assistant demande le nom de ton serveur, puis ouvre la
 | `/` | chercher une conversation par son nom |
 | `s` | trier : dernière active en haut, ou alphabétique |
 | `e` | espace suivant (filtre de la liste), puis toutes les conversations |
+| `?` | tous les raccourcis |
+| `y` | copier le texte du message choisi |
 | `S` | style de conversation suivant : cartes, bulles (les miennes à droite), flux aéré (gardé dans la configuration) |
 | `T` | thème suivant : Bleu nuit, Catppuccin Mocha, Tokyo Night, Nord, Gruvbox, Dracula (gardé dans la configuration) |
 | `V` | vérifier cet appareil : clé de récupération, ou Tab pour comparer des emoji avec Element |
@@ -69,6 +71,8 @@ Au premier lancement, l’assistant demande le nom de ton serveur, puis ouvre la
 | `Ctrl+O` / `Ctrl+Maj+O` | même chose, sans quitter la fenêtre |
 | `m` | depuis un onglet : revenir à la fenêtre principale |
 | `q` | quitter |
+
+**Raccourcis vim**, en plus des touches habituelles : `j` `k` (monter, descendre), `h` `l` (liste, conversation), `gg` `G` (début, fin), `Ctrl+u` `Ctrl+d` (demi-page), `Ctrl+b` `Ctrl+f` (page), `za` `zo` `zc` (fil), `x` (supprimer), `y` (copier) ; en écrivant, `Ctrl+w` et `Ctrl+u` effacent le mot et la ligne.
 
 La souris fonctionne aussi : clic pour choisir, molette pour faire défiler.
 

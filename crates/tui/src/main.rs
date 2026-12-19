@@ -399,7 +399,15 @@ fn handle_key(app: &mut App, key: KeyEvent) {
             KeyCode::Backspace => app.composer_edit(|text| {
                 text.pop();
             }),
-            // Les touches avec Ctrl ne s'écrivent pas dans le message.
+            // Comme dans un terminal (et l'insertion de vim) : Ctrl+W efface
+            // le mot précédent, Ctrl+U la ligne.
+            KeyCode::Char('w') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                app.composer_edit(delete_word);
+            }
+            KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                app.composer_edit(String::clear);
+            }
+            // Les autres touches avec Ctrl ne s'écrivent pas dans le message.
             KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
                 app.composer_edit(|text| text.push(c));
             }
@@ -485,7 +493,38 @@ fn handle_key(app: &mut App, key: KeyEvent) {
         }
         return;
     }
+    if app.help {
+        app.help = false;
+        return;
+    }
+    // Suites à deux touches (vim) : gg, za, zo, zc.
+    if let Some(first) = app.pending.take() {
+        match (first, key.code) {
+            ('g', KeyCode::Char('g')) => match app.focus {
+                Focus::Rooms => app.move_room(-(app.rooms.len() as isize)),
+                Focus::Timeline => app.select_edge(false),
+            },
+            ('z', KeyCode::Char('a')) => app.toggle_thread(),
+            ('z', KeyCode::Char('o')) => app.set_thread_open(true),
+            ('z', KeyCode::Char('c')) => app.set_thread_open(false),
+            _ => {}
+        }
+        return;
+    }
+    let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+    let half = (app.geometry.timeline_inner.height / 2).max(1) as isize;
     match key.code {
+        KeyCode::Char('?') => app.help = true,
+        KeyCode::Char('g' | 'z') if !ctrl => {
+            if let KeyCode::Char(c) = key.code {
+                app.pending = Some(c);
+            }
+        }
+        // Défilement à la vim, dans la conversation.
+        KeyCode::Char('d') if ctrl => app.scroll_by(half),
+        KeyCode::Char('u') if ctrl => app.scroll_by(-half),
+        KeyCode::Char('f') if ctrl => app.scroll_by(2 * half),
+        KeyCode::Char('b') if ctrl => app.scroll_by(-2 * half),
         KeyCode::Char('q') => app.quit = true,
         KeyCode::Char('/') if app.pinned.is_none() => app.start_search(),
         KeyCode::Char('V') if app.live => app.start_recovery(),
@@ -506,18 +545,22 @@ fn handle_key(app: &mut App, key: KeyEvent) {
         KeyCode::Char('O') => app.open_in_rex(true, true),
         _ => match app.focus {
             Focus::Rooms => match key.code {
-                KeyCode::Up => app.move_room(-1),
-                KeyCode::Down => app.move_room(1),
+                KeyCode::Up | KeyCode::Char('k') => app.move_room(-1),
+                KeyCode::Down | KeyCode::Char('j') => app.move_room(1),
+                KeyCode::Char('G') => app.move_room(app.rooms.len() as isize),
                 KeyCode::Char('s') => app.toggle_room_order(),
                 KeyCode::Char('e') => app.next_space(),
-                KeyCode::Enter | KeyCode::Right => app.focus = Focus::Timeline,
+                KeyCode::Enter | KeyCode::Right | KeyCode::Char('l') => {
+                    app.focus = Focus::Timeline;
+                }
                 _ => {}
             },
             Focus::Timeline => match key.code {
-                KeyCode::Up => app.move_selection(-1),
-                KeyCode::Down => app.move_selection(1),
+                KeyCode::Up | KeyCode::Char('k') => app.move_selection(-1),
+                KeyCode::Down | KeyCode::Char('j') => app.move_selection(1),
                 KeyCode::Home => app.select_edge(false),
-                KeyCode::End => app.select_edge(true),
+                KeyCode::End | KeyCode::Char('G') => app.select_edge(true),
+                KeyCode::Char('y') => app.yank(),
                 KeyCode::PageUp => app.scroll_by(-10),
                 KeyCode::PageDown => app.scroll_by(10),
                 KeyCode::Enter | KeyCode::Char(' ') => app.toggle_thread(),
@@ -526,13 +569,39 @@ fn handle_key(app: &mut App, key: KeyEvent) {
                 KeyCode::Char('a') => app.start_attach(),
                 KeyCode::Char('d') => app.download_selected(),
                 KeyCode::Char('e') => app.start_edit(),
-                KeyCode::Delete => app.start_delete(),
+                KeyCode::Delete | KeyCode::Char('x') => app.start_delete(),
                 KeyCode::Char('i') => app.start_room_message(),
                 KeyCode::Char('n') => app.next_unread_thread(),
                 KeyCode::Char('b') => app.go_back(),
-                KeyCode::Left | KeyCode::Esc => app.leave_timeline(),
+                KeyCode::Left | KeyCode::Esc | KeyCode::Char('h') => app.leave_timeline(),
                 _ => {}
             },
         },
+    }
+}
+
+/// Ctrl+W : efface le mot précédent (et les espaces qui le suivent).
+fn delete_word(text: &mut String) {
+    let trimmed = text.trim_end().len();
+    text.truncate(trimmed);
+    let cut = text
+        .char_indices()
+        .rev()
+        .find(|(_, c)| c.is_whitespace())
+        .map_or(0, |(i, c)| i + c.len_utf8());
+    text.truncate(cut);
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn effacer_le_mot_precedent() {
+        let mut text = "bonjour à tous  ".to_owned();
+        super::delete_word(&mut text);
+        assert_eq!(text, "bonjour à ");
+        super::delete_word(&mut text);
+        assert_eq!(text, "bonjour ");
+        super::delete_word(&mut text);
+        assert_eq!(text, "");
     }
 }

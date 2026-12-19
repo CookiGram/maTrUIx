@@ -168,6 +168,10 @@ pub struct App {
     pub recovery: Option<String>,
     /// Espace choisi : la colonne ne montre que ses salons (`None` : tous).
     pub space: Option<RoomId>,
+    /// Première touche d'une suite à deux touches (vim : `gg`, `za`…).
+    pub pending: Option<char>,
+    /// Écran d'aide (`?`).
+    pub help: bool,
     /// Choix d'une réaction pour le message sélectionné (`+`).
     pub reacting: bool,
     /// Modification ou suppression en cours de confirmation.
@@ -220,6 +224,8 @@ impl App {
             recovery: None,
             space: None,
             reacting: false,
+            pending: None,
+            help: false,
             dialog: None,
             avatars,
             style: TimelineStyle::default(),
@@ -831,6 +837,36 @@ impl App {
             ui.selected = next;
             ui.reply = next_reply.map(|r| (next_root, r));
             ui.follow = true;
+        }
+    }
+
+    /// `y` : copie le texte du message choisi dans le presse-papiers.
+    pub fn yank(&mut self) {
+        let Some((target, _)) = self.selected_target() else {
+            return;
+        };
+        let Some(message) = self
+            .engine
+            .room(self.room_id())
+            .and_then(|r| r.find(&target))
+        else {
+            return;
+        };
+        let text = match (&message.attachment, message.body.is_empty()) {
+            (Some(a), true) => a.name.clone(),
+            _ => message.body.clone(),
+        };
+        self.status = match crate::clipboard::copy_text(&text) {
+            Ok(()) => "Message copié.".into(),
+            Err(e) => format!("Copie impossible : {e}"),
+        };
+    }
+
+    /// Ouvre ou replie le fil du message choisi (`zo`, `zc`).
+    pub fn set_thread_open(&mut self, open: bool) {
+        let Some(id) = self.selected_id() else { return };
+        if self.room_ui().expanded.contains(&id) != open {
+            self.toggle_thread();
         }
     }
 

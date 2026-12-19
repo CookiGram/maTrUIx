@@ -12,6 +12,23 @@ const SCRIPT: &str = r#"on run argv
   close access f
 end run"#;
 
+/// Met un texte dans le presse-papiers (pbcopy, texte par l'entrée standard).
+pub fn copy_text(text: &str) -> Result<(), String> {
+    use std::io::Write;
+    let mut child = Command::new("/usr/bin/pbcopy")
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .map_err(|e| e.to_string())?;
+    child
+        .stdin
+        .take()
+        .ok_or("pbcopy sans entrée")?
+        .write_all(text.as_bytes())
+        .map_err(|e| e.to_string())?;
+    child.wait().map_err(|e| e.to_string())?;
+    Ok(())
+}
+
 /// Enregistre l'image du presse-papiers ; renvoie son chemin.
 pub fn save_image() -> Result<String, String> {
     let home = std::env::var_os("HOME").ok_or("HOME absent")?;

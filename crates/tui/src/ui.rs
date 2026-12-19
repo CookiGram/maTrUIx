@@ -634,6 +634,105 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     draw_dialog(frame, app);
     draw_recovery(frame, app);
     draw_verify(frame, app);
+    draw_help(frame, app);
+}
+
+/// Raccourcis, par rubrique : (touches, effet). Les variantes vim suivent
+/// la touche habituelle.
+const HELP: &[(&str, &[(&str, &str)])] = &[
+    (
+        "Se déplacer",
+        &[
+            ("↑↓  j k", "message ou salon précédent / suivant"),
+            ("Tab", "passer de la liste à la conversation"),
+            ("← →  h l", "liste des salons / conversation"),
+            ("Début Fin  gg G", "premier / dernier"),
+            ("PgPréc PgSuiv", "faire défiler"),
+            ("Ctrl+u Ctrl+d", "demi-page vers le haut / le bas"),
+            ("Ctrl+b Ctrl+f", "page vers le haut / le bas"),
+            ("/", "chercher une conversation"),
+            ("n  b", "fil non lu suivant / revenir"),
+        ],
+    ),
+    (
+        "Fils",
+        &[
+            ("Entrée Espace  za", "déplier ou replier le fil"),
+            ("zo zc", "déplier / replier"),
+            ("r", "répondre dans le fil"),
+            ("O  Ctrl+O", "fil dans un onglet Rex (sans basculer)"),
+        ],
+    ),
+    (
+        "Écrire et agir",
+        &[
+            ("i", "écrire dans le salon (Échap pour finir)"),
+            ("Ctrl+w Ctrl+u", "effacer le mot / la ligne en écrivant"),
+            ("+", "réagir (1 à 8)"),
+            ("e", "modifier mon message"),
+            ("Suppr  x", "supprimer"),
+            ("y", "copier le texte du message"),
+            ("a  d", "joindre un fichier / ouvrir la pièce jointe"),
+        ],
+    ),
+    (
+        "Salons et affichage",
+        &[
+            ("o  Ctrl+o", "salon dans un onglet Rex (sans basculer)"),
+            ("m", "revenir à la fenêtre principale (onglet)"),
+            ("s  e", "tri des salons / espace suivant"),
+            ("S  T", "style de conversation / thème suivant"),
+            ("V", "vérifier cet appareil (clé ou emoji)"),
+            ("q", "quitter"),
+        ],
+    ),
+];
+
+fn draw_help(frame: &mut Frame, app: &App) {
+    if !app.help {
+        return;
+    }
+    let mut lines = Vec::new();
+    for (section, keys) in HELP {
+        if !lines.is_empty() {
+            lines.push(Line::raw(""));
+        }
+        lines.push(Line::styled(
+            *section,
+            Style::new()
+                .fg(theme::accent())
+                .add_modifier(Modifier::BOLD),
+        ));
+        for (keys, effect) in *keys {
+            lines.push(Line::from(vec![
+                Span::styled(format!("  {keys:<20}"), Style::new().fg(theme::unread())),
+                Span::styled(*effect, Style::new().fg(theme::text())),
+            ]));
+        }
+    }
+    lines.push(Line::raw(""));
+    lines.push(Line::styled(
+        "Une touche pour fermer",
+        Style::new().fg(theme::dim()),
+    ));
+    let area = frame.area();
+    let width = area.width.saturating_sub(4).min(72);
+    let height = (lines.len() as u16 + 2).min(area.height);
+    let card = Rect::new(
+        area.x + (area.width - width) / 2,
+        area.y + area.height.saturating_sub(height) / 2,
+        width,
+        height,
+    );
+    frame.render_widget(ratatui::widgets::Clear, card);
+    let block = Block::bordered()
+        .border_type(BorderType::Rounded)
+        .title(" Raccourcis ")
+        .border_style(Style::new().fg(theme::accent()))
+        .style(Style::new().bg(theme::card_bg()));
+    let inner = block.inner(card);
+    frame.render_widget(block, card);
+    frame.render_widget(Paragraph::new(lines), inner);
 }
 
 /// Modification ou suppression : carte au centre.
@@ -1150,6 +1249,7 @@ fn draw_main(frame: &mut Frame, app: &mut App) {
                 ("e", "espace"),
                 ("s", "tri"),
                 ("S T", "style, thème"),
+                ("?", "aide"),
                 ("q", "quitter"),
             ],
             Focus::Timeline => &[
@@ -1582,6 +1682,23 @@ mod tests_rooms {
             ratatui::Terminal::new(ratatui::backend::TestBackend::new(110, 60)).unwrap();
         app.ui.get_mut(&room_id).unwrap().scroll = 0;
         terminal.draw(|f| super::draw(f, &mut app)).unwrap();
+    }
+
+    #[test]
+    fn aide_et_touches_vim() {
+        let mut app = app();
+        app.help = true;
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(110, 60)).unwrap();
+        terminal.draw(|f| super::draw(f, &mut app)).unwrap();
+        let screen: String = terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|c| c.symbol())
+            .collect();
+        assert!(screen.contains("Raccourcis") && screen.contains("gg G"));
     }
 
     #[test]
