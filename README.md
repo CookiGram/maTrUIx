@@ -1,8 +1,8 @@
-<p align="center"><img src="assets/brand/icon-256.png" width="160" alt="Icône : un cochon à lunettes noires"></p>
+<p align="center"><img src="assets/brand/logo-640.png" width="280" alt="Logo maTrUIx : un cochon à lunettes noires"></p>
 
 # matrix-terminal-client
 
-Nom envisagé : **MaTrUIx** (Matrix, TUI, UI… et une truie).
+Nom envisagé : **maTrUIx** (Matrix, TUI, UI… et une truie).
 
 Client Matrix pour le terminal [Rex](https://terminaltrove.com/terminals/rex-terminal/) : fils intercalés qui restent à leur place, lu/non-lu par fil, un salon ou un fil par onglet Rex, avatars et images dans le terminal, administration par commandes de chat. Les salles vidéo et la connexion s’ouvrent dans le navigateur.
 

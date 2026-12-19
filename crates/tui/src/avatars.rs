@@ -14,6 +14,8 @@ use ratatui_image::protocol::Protocol;
 pub enum AvatarSize {
     Large,
     Small,
+    /// Logo complet de l'application, en bas de la barre latérale : 28 × 14.
+    Logo,
 }
 
 impl AvatarSize {
@@ -21,11 +23,13 @@ impl AvatarSize {
         match self {
             AvatarSize::Large => (4, 2),
             AvatarSize::Small => (2, 1),
+            AvatarSize::Logo => (28, 14),
         }
     }
 }
 
-const ASSETS: [(&str, &[u8]); 7] = [
+const ASSETS: [(&str, &[u8]); 8] = [
+    ("logo", include_bytes!("../assets/avatars/logo.png")),
     // Icône de l'application.
     ("app", include_bytes!("../assets/avatars/app.png")),
     ("alice", include_bytes!("../assets/avatars/alice.png")),
@@ -49,7 +53,12 @@ impl Avatars {
             let Ok(image) = image::load_from_memory(bytes) else {
                 continue;
             };
-            for size in [AvatarSize::Large, AvatarSize::Small] {
+            let sizes: &[AvatarSize] = if key == "logo" {
+                &[AvatarSize::Logo]
+            } else {
+                &[AvatarSize::Large, AvatarSize::Small]
+            };
+            for &size in sizes {
                 let (w, h) = size.cells();
                 if let Ok(protocol) =
                     picker.new_protocol(image.clone(), Size::new(w, h), Resize::Fit(None))

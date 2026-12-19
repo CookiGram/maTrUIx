@@ -32,7 +32,6 @@ pub mod theme {
     pub const THREAD_BG: Color = Color::Rgb(27, 31, 40);
     pub const PANEL_SEL: Color = Color::Rgb(38, 48, 66);
     pub const KEY_BG: Color = Color::Rgb(58, 62, 76);
-    pub const BRAND: Color = Color::Rgb(70, 230, 110);
 }
 
 const PALETTE: [Color; 6] = [
@@ -199,43 +198,7 @@ fn draw_rooms(frame: &mut Frame, app: &App, area: Rect) -> Rect {
     let panel_inner = block.inner(area);
     frame.render_widget(block, area);
 
-    // En-tête : icône et nom de l'application (nom provisoire).
-    let brand = Line::from(vec![
-        Span::raw("      "),
-        Span::styled(
-            "MaTrUIx",
-            Style::new().fg(theme::BRAND).add_modifier(Modifier::BOLD),
-        ),
-    ]);
-    let tagline = Line::from(vec![
-        Span::raw("      "),
-        Span::styled("maquette · salons fictifs", Style::new().fg(theme::DIM)),
-    ]);
-    frame.render_widget(
-        Paragraph::new(vec![brand, tagline]),
-        Rect::new(
-            panel_inner.x,
-            panel_inner.y,
-            panel_inner.width,
-            2.min(panel_inner.height),
-        ),
-    );
-    if panel_inner.height >= 2 {
-        render_avatar(
-            frame,
-            app,
-            "app",
-            AvatarSize::Large,
-            panel_inner.x + 1,
-            panel_inner.y,
-        );
-    }
-    let inner = Rect::new(
-        panel_inner.x,
-        panel_inner.y + 3,
-        panel_inner.width,
-        panel_inner.height.saturating_sub(3),
-    );
+    let inner = panel_inner;
     let width = usize::from(inner.width);
     for (i, summary) in app.engine.rooms().into_iter().enumerate() {
         let y = inner.y + (i as u16) * 3;
@@ -318,6 +281,15 @@ fn draw_rooms(frame: &mut Frame, app: &App, area: Rect) -> Rect {
             inner.x + 1,
             y,
         );
+    }
+
+    // Logo en bas de la barre latérale, s'il reste la place sous la liste.
+    let (logo_w, logo_h) = AvatarSize::Logo.cells();
+    let rooms_end = inner.y + (app.rooms.len() as u16) * 3;
+    if inner.width >= logo_w && inner.bottom() > rooms_end + logo_h {
+        let x = inner.x + (inner.width - logo_w) / 2;
+        let y = inner.bottom() - logo_h - 1;
+        render_avatar(frame, app, "logo", AvatarSize::Logo, x, y);
     }
     inner
 }
