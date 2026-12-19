@@ -35,6 +35,8 @@ impl Message {
 pub struct Room {
     pub id: RoomId,
     pub name: String,
+    /// Sujet du salon (peut être vide).
+    pub topic: String,
     main: Vec<Message>,
     threads: HashMap<EventId, Vec<Message>>,
     /// Nombre de messages de la conversation principale déjà lus (préfixe).
@@ -48,6 +50,7 @@ impl Room {
         Room {
             id,
             name,
+            topic: String::new(),
             main: Vec::new(),
             threads: HashMap::new(),
             read_main: 0,
@@ -177,6 +180,17 @@ impl Engine {
     pub fn add_room(&mut self, id: RoomId, name: &str) {
         self.rooms.push(Room::new(id, name.to_owned()));
         self.revision += 1;
+    }
+
+    pub fn set_topic(&mut self, id: &RoomId, topic: &str) -> Result<(), EngineError> {
+        let room = self
+            .rooms
+            .iter_mut()
+            .find(|r| &r.id == id)
+            .ok_or_else(|| EngineError::UnknownRoom(id.clone()))?;
+        room.topic = topic.to_owned();
+        self.revision += 1;
+        Ok(())
     }
 
     pub fn room(&self, id: &RoomId) -> Option<&Room> {

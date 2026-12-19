@@ -37,6 +37,10 @@ pub fn build(app: &App, room: &Room, ui: &RoomUi, width: usize) -> Timeline {
         let focused = selected && app.focus == Focus::Timeline;
         let is_new = !room.is_main_read(i) || ui.fresh.contains(&message.id);
         if Some(i) == first_unread {
+            // Une ligne d'air avant le séparateur, après la carte ou le fil précédent.
+            if i > 0 {
+                t.push(LineKind::Blank(i), Line::raw(""));
+            }
             t.push(
                 LineKind::Separator(i + 1),
                 separator("nouveaux", band, theme::UNREAD),
@@ -58,7 +62,7 @@ pub fn build(app: &App, room: &Room, ui: &RoomUi, width: usize) -> Timeline {
             Span::raw(" ")
         };
 
-        if !continuation && i > 0 {
+        if !continuation && i > 0 && Some(i) != first_unread {
             t.push(LineKind::Blank(i), Line::raw(""));
         }
         t.header_line.push(t.lines.len());
@@ -84,10 +88,9 @@ pub fn build(app: &App, room: &Room, ui: &RoomUi, width: usize) -> Timeline {
             theme::ACCENT
         } else if is_new {
             theme::UNREAD
-        } else if mine {
-            theme::OWN_EDGE
         } else {
-            bg
+            // Couleur de l'auteur, la même que son avatar.
+            color_of(&message.sender)
         };
         let lead = vec![marker.clone(), Span::raw(" ".repeat(CARD_X - 1))];
         let fill = Style::new().bg(bg);

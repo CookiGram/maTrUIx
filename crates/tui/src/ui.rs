@@ -25,17 +25,16 @@ pub mod theme {
     pub const DIM: Color = Color::Rgb(125, 131, 145);
     pub const BORDER: Color = Color::Rgb(72, 78, 94);
     pub const TEXT: Color = Color::Rgb(222, 226, 234);
-    pub const OWN_EDGE: Color = Color::Rgb(150, 120, 200);
     // Fonds (palette « bleu nuit ») : fenêtre, colonnes, puis cartes plus claires.
-    pub const APP_BG: Color = Color::Rgb(16, 20, 31);
-    pub const SIDEBAR_BG: Color = Color::Rgb(22, 28, 44);
-    pub const TIMELINE_BG: Color = Color::Rgb(19, 24, 38);
-    pub const COMPOSER_BG: Color = Color::Rgb(27, 33, 51);
+    pub const APP_BG: Color = Color::Rgb(10, 13, 24);
+    pub const SIDEBAR_BG: Color = Color::Rgb(15, 21, 42);
+    pub const TIMELINE_BG: Color = Color::Rgb(24, 29, 44);
+    pub const COMPOSER_BG: Color = Color::Rgb(32, 39, 60);
     pub const CARD_BG: Color = Color::Rgb(41, 50, 72);
     pub const OWN_CARD_BG: Color = Color::Rgb(53, 44, 80);
     pub const CARD_BG_SEL: Color = Color::Rgb(52, 70, 104);
     pub const THREAD_BG: Color = Color::Rgb(28, 35, 54);
-    pub const PANEL_SEL: Color = Color::Rgb(40, 54, 84);
+    pub const PANEL_SEL: Color = Color::Rgb(36, 52, 92);
     pub const KEY_BG: Color = Color::Rgb(58, 62, 76);
 }
 
@@ -49,6 +48,14 @@ const PALETTE: [Color; 6] = [
 ];
 
 pub fn color_of(user: &UserId) -> Color {
+    // Les personnes fictives gardent la couleur de leur avatar.
+    match crate::avatars::user_key(user).as_str() {
+        "alice" => return PALETTE[0],
+        "bob" => return PALETTE[1],
+        "chloe" => return PALETTE[2],
+        "moi" => return PALETTE[3],
+        _ => {}
+    }
     let hash = user
         .0
         .bytes()
@@ -199,6 +206,119 @@ fn panel(title: String, focused: bool, bg: Color) -> Block<'static> {
         ))
 }
 
+/// Couleur propre à un salon (celle de son avatar pour les salons fictifs).
+pub fn room_color(room: &engine::RoomId) -> Color {
+    match room_key(room).as_str() {
+        "salon-a" => PALETTE[5],
+        "salon-b" => PALETTE[4],
+        _ => {
+            let hash = room
+                .0
+                .bytes()
+                .fold(0u32, |h, b| h.wrapping_mul(31).wrapping_add(u32::from(b)));
+            PALETTE[hash as usize % PALETTE.len()]
+        }
+    }
+}
+
+/// Mélange `color` dans `base` à hauteur de `amount` (0 à 1).
+fn mix(color: Color, base: Color, amount: f32) -> Color {
+    match (color, base) {
+        (Color::Rgb(r1, g1, b1), Color::Rgb(r2, g2, b2)) => {
+            let m = |a: u8, b: u8| (f32::from(a) * amount + f32::from(b) * (1.0 - amount)) as u8;
+            Color::Rgb(m(r1, r2), m(g1, g2), m(b1, b2))
+        }
+        _ => base,
+    }
+}
+
+/// Bandeau en tête de conversation : avatar, nom, sujet, membres, non-lus,
+/// sur un fond teinté de la couleur du salon.
+fn draw_room_band(frame: &mut Frame, app: &App, room: &engine::Room, area: Rect) {
+    let color = room_color(&room.id);
+    let bg = mix(color, theme::TIMELINE_BG, 0.30);
+    frame.render_widget(Block::new().style(Style::new().bg(bg)), area);
+
+    // Membres : auteurs des messages et des réponses, dans l'ordre d'apparition.
+    let mut members: Vec<&UserId> = Vec::new();
+    for message in room.main() {
+        for sender in std::iter::once(&message.sender)
+            .chain(room.thread(&message.id).iter().map(|r| &r.sender))
+        {
+            if !members.contains(&sender) {
+                members.push(sender);
+            }
+        }
+    }
+
+    let stripe = Span::styled("▌", Style::new().fg(color).bg(bg));
+    let mut first = vec![
+        stripe.clone(),
+        Span::raw("      "),
+        Span::styled(
+            room.name.clone(),
+            Style::new().fg(Color::White).add_modifier(Modifier::BOLD),
+        ),
+    ];
+    let unread = room.unread_main();
+    let threads = room.unread_threads();
+    if unread > 0 {
+        first.push(Span::raw("  "));
+        first.push(Span::styled(
+            format!(" {} ", plural(unread, "non lu", "non lus")),
+            Style::new().bg(theme::UNREAD).fg(Color::Black),
+        ));
+    }
+    if threads > 0 {
+        first.push(Span::raw(" "));
+        first.push(Span::styled(
+            format!(" ↳ {} ", plural(threads, "fil actif", "fils actifs")),
+            Style::new().bg(theme::ACCENT).fg(Color::Black),
+        ));
+    }
+    let topic = if room.topic.is_empty() {
+        String::from("Pas de sujet")
+    } else {
+        room.topic.clone()
+    };
+    let members_label = format!(" · {} ", plural(members.len(), "membre", "membres"));
+    let max_topic = usize::from(area.width)
+        .saturating_sub(7 + members_label.chars().count() + 3 * members.len() + 2);
+    let topic = truncate(&topic, max_topic);
+    let second_prefix = 7 + topic.chars().count() + members_label.chars().count();
+    let second = vec![
+        stripe,
+        Span::raw("      "),
+        Span::styled(topic, Style::new().fg(theme::TEXT)),
+        Span::styled(members_label, Style::new().fg(mix(color, theme::TEXT, 0.5))),
+    ];
+    frame.render_widget(
+        Paragraph::new(vec![Line::from(first), Line::from(second)]).style(Style::new().bg(bg)),
+        area,
+    );
+    render_avatar(
+        frame,
+        app,
+        &room_key(&room.id),
+        AvatarSize::Large,
+        area.x + 2,
+        area.y,
+    );
+    for (k, member) in members.iter().enumerate() {
+        let x = area.x + (second_prefix + 3 * k) as u16;
+        if x + 2 <= area.right() {
+            render_avatar(
+                frame,
+                app,
+                &crate::avatars::user_key(member),
+                AvatarSize::Small,
+                x,
+                area.y + 1,
+            );
+        }
+    }
+}
+
 fn draw_rooms(frame: &mut Frame, app: &App, area: Rect) -> Rect {
     let block = panel(
         " Conversations ".into(),
@@ -339,11 +459,21 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     let room = app.engine.room(&room_id).expect("salon connu");
     let ui = app.room_ui();
     let block = panel(
-        format!(" {} ", room.name),
+        String::new(),
         app.focus == Focus::Timeline,
         theme::TIMELINE_BG,
     );
-    let inner = block.inner(timeline_area);
+    // Bandeau du salon (2 lignes) puis une ligne d'air, puis la conversation.
+    let full = block.inner(timeline_area);
+    let band_h = if full.height >= 8 { 2 } else { 0 };
+    let band = Rect::new(full.x, full.y, full.width, band_h);
+    let gap = if band_h > 0 { 1 } else { 0 };
+    let inner = Rect::new(
+        full.x,
+        full.y + band_h + gap,
+        full.width,
+        full.height.saturating_sub(band_h + gap),
+    );
     let height = usize::from(inner.height);
     let mut t = match app.style {
         TimelineStyle::Cards => cards::build(app, room, ui, usize::from(inner.width)),
@@ -414,6 +544,9 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     let end = (scroll + height).min(t.lines.len());
     let visible = t.lines[scroll.min(end)..end].to_vec();
     frame.render_widget(block, timeline_area);
+    if band_h > 0 {
+        draw_room_band(frame, app, room, band);
+    }
     frame.render_widget(Paragraph::new(visible), inner);
 
     // Avatars entièrement visibles seulement.

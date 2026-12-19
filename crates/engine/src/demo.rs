@@ -25,6 +25,8 @@ pub fn engine() -> (Engine, EventId) {
     let b = RoomId(SALON_B.into());
     engine.add_room(a.clone(), "Salon A · équipe");
     engine.add_room(b.clone(), "Salon B · exploitation");
+    let _ = engine.set_topic(&a, "Coordination de l'équipe, points hebdomadaires");
+    let _ = engine.set_topic(&b, "Supervision, maintenances et alertes");
 
     let say =
         |engine: &mut Engine, room: &RoomId, who: &str, body: &str, root: Option<&EventId>| {
