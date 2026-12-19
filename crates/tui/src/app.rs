@@ -169,6 +169,11 @@ impl App {
 
     /// Exécute une action : les commandes du moteur s'appliquent tout de suite
     /// à la copie locale, puis partent vers le moteur partagé.
+    /// Commande pour le moteur, depuis la boucle des touches.
+    pub fn command(&mut self, command: Command) {
+        self.act(Action::Engine(command));
+    }
+
     fn act(&mut self, action: Action) {
         if let Action::Engine(command) = &action {
             let _ = self.engine.apply(command);

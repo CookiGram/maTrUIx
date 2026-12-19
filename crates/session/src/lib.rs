@@ -10,13 +10,14 @@
 //! Rien n'est journalisé : ni jeton, ni contenu de message.
 
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use config::Config;
 use engine::{
     Attachment, AttachmentKind, Command, Encryption, Engine, EventId, Message, RoomId, Target,
-    UserId,
+    UserId, Verify,
 };
+use futures_util::StreamExt;
 use matrix_sdk::attachment::AttachmentConfig;
 use matrix_sdk::authentication::oauth::OAuthSession;
 use matrix_sdk::authentication::oauth::registration::{
@@ -25,12 +26,16 @@ use matrix_sdk::authentication::oauth::registration::{
 use matrix_sdk::config::SyncSettings;
 use matrix_sdk::deserialized_responses::SyncOrStrippedState;
 use matrix_sdk::deserialized_responses::TimelineEvent;
+use matrix_sdk::encryption::verification::{
+    SasState, SasVerification, Verification, VerificationRequest, VerificationRequestState,
+};
 use matrix_sdk::encryption::{BackupDownloadStrategy, EncryptionSettings};
 use matrix_sdk::media::{MediaFormat, MediaRequestParameters, MediaThumbnailSettings};
 use matrix_sdk::room::MessagesOptions;
 use matrix_sdk::room::reply::{EnforceThread, Reply};
 use matrix_sdk::ruma::api::client::receipt::create_receipt::v3::ReceiptType as CreateReceiptType;
 use matrix_sdk::ruma::events::SyncStateEvent;
+use matrix_sdk::ruma::events::key::verification::request::ToDeviceKeyVerificationRequestEvent;
 use matrix_sdk::ruma::events::reaction::ReactionEventContent;
 use matrix_sdk::ruma::events::receipt::{ReceiptThread, ReceiptType};
 use matrix_sdk::ruma::events::relation::Annotation;
@@ -257,6 +262,28 @@ async fn run(
         .unwrap_or_else(|| me.clone());
     apply(Box::new(move |e| e.set_me(UserId(me), &my_name)));
 
+    // Demandes de vérification venues d'une autre de mes sessions (Element).
+    let verifying = Arc::clone(&apply);
+    client.add_event_handler(
+        move |event: ToDeviceKeyVerificationRequestEvent, client: Client| {
+            let apply = Arc::clone(&verifying);
+            async move {
+                // Seulement mes propres sessions : vérifier cet appareil.
+                if client.user_id() != Some(&*event.sender) {
+                    return;
+                }
+                if let Some(request) = client
+                    .encryption()
+                    .get_verification_request(&event.sender, &event.content.transaction_id)
+                    .await
+                {
+                    let _ = request.accept().await;
+                    tokio::spawn(follow_request(client, request, apply));
+                }
+            }
+        },
+    );
+
     // 1. Ce que la base locale connaît déjà (salons et messages enregistrés par
     //    le SDK), affiché tout de suite et marqué lu ; le serveur n'est
     //    sollicité que pour compléter un historique trop court.
@@ -310,6 +337,17 @@ async fn run(
                     author,
                     reason,
                 } => delete_message(&sender, &room, &target, &author, &reason, &recovering).await,
+                Command::VerifyStart => start_verification(&sender, &recovering).await,
+                Command::VerifyAnswer { matches } => {
+                    if let Some(sas) = current_sas() {
+                        let _ = if matches {
+                            sas.confirm().await
+                        } else {
+                            sas.mismatch().await
+                        };
+                    }
+                }
+                Command::VerifyCancel => cancel_verification().await,
                 _ => {}
             }
         }
@@ -405,6 +443,208 @@ fn encryption_settings() -> EncryptionSettings {
 }
 
 /// Dit aux fenêtres si cet appareil est vérifié (signé par l'identité du compte).
+/// Vérification en cours (une seule à la fois).
+static FLOW: Mutex<Option<(VerificationRequest, Option<SasVerification>)>> = Mutex::new(None);
+
+fn current_sas() -> Option<SasVerification> {
+    FLOW.lock().ok()?.as_ref()?.1.clone()
+}
+
+async fn cancel_verification() {
+    let flow = FLOW.lock().ok().and_then(|mut f| f.take());
+    if let Some((request, sas)) = flow {
+        match sas {
+            Some(sas) => {
+                let _ = sas.cancel().await;
+            }
+            None => {
+                let _ = request.cancel().await;
+            }
+        }
+    }
+}
+
+/// `V` puis Tab : demande de vérification envoyée à mes autres sessions.
+async fn start_verification(client: &Client, apply: &Apply) {
+    let set = |v: Option<Verify>| {
+        apply(Box::new(move |e| e.set_verify(v)));
+    };
+    let Some(me) = client.user_id() else { return };
+    let identity = match client.encryption().get_user_identity(me).await {
+        Ok(Some(identity)) => identity,
+        _ => {
+            set(Some(Verify::Cancelled(
+                "Aucune identité de chiffrement : utilise plutôt la clé de récupération.".into(),
+            )));
+            return;
+        }
+    };
+    match identity.request_verification().await {
+        Ok(request) => {
+            tokio::spawn(follow_request(client.clone(), request, Arc::clone(apply)));
+        }
+        Err(e) => set(Some(Verify::Cancelled(format!("Demande impossible : {e}")))),
+    }
+}
+
+/// Suit une demande de vérification jusqu'aux emoji, puis jusqu'au bout.
+async fn follow_request(client: Client, request: VerificationRequest, apply: Apply) {
+    if let Ok(mut flow) = FLOW.lock() {
+        *flow = Some((request.clone(), None));
+    }
+    apply(Box::new(|e| e.set_verify(Some(Verify::Waiting))));
+    let mut changes = request.changes();
+    while let Some(state) = changes.next().await {
+        match state {
+            VerificationRequestState::Ready { .. } if request.we_started() => {
+                if let Ok(Some(sas)) = request.start_sas().await {
+                    follow_sas(&client, sas, &apply).await;
+                    return;
+                }
+            }
+            VerificationRequestState::Transitioned {
+                verification: Verification::SasV1(sas),
+            } => {
+                if !sas.we_started() {
+                    let _ = sas.accept().await;
+                }
+                follow_sas(&client, sas, &apply).await;
+                return;
+            }
+            VerificationRequestState::Cancelled(info) => {
+                let reason = info.reason().to_owned();
+                apply(Box::new(move |e| {
+                    e.set_verify(Some(Verify::Cancelled(format!(
+                        "Vérification annulée : {reason}"
+                    ))))
+                }));
+                return;
+            }
+            VerificationRequestState::Done => return,
+            _ => {}
+        }
+    }
+}
+
+async fn follow_sas(client: &Client, sas: SasVerification, apply: &Apply) {
+    if let Ok(mut flow) = FLOW.lock()
+        && let Some(flow) = flow.as_mut()
+    {
+        flow.1 = Some(sas.clone());
+    }
+    let mut changes = sas.changes();
+    while let Some(state) = changes.next().await {
+        match state {
+            SasState::KeysExchanged {
+                emojis: Some(emojis),
+                ..
+            } => {
+                let list: Vec<(String, String)> = emojis
+                    .indices
+                    .iter()
+                    .zip(emojis.emojis.iter())
+                    .map(|(&i, emoji)| {
+                        let name = EMOJI_FR
+                            .get(usize::from(i))
+                            .copied()
+                            .unwrap_or(emoji.description);
+                        (emoji.symbol.to_owned(), name.to_owned())
+                    })
+                    .collect();
+                apply(Box::new(move |e| e.set_verify(Some(Verify::Compare(list)))));
+            }
+            SasState::Done { .. } => {
+                apply(Box::new(|e| e.set_verify(Some(Verify::Done))));
+                report_encryption(client, apply).await;
+                // Clés de la sauvegarde, maintenant accessibles.
+                let _ = client.encryption().backups().wait_for_steady_state().await;
+                break;
+            }
+            SasState::Cancelled(info) => {
+                let reason = info.reason().to_owned();
+                apply(Box::new(move |e| {
+                    e.set_verify(Some(Verify::Cancelled(format!(
+                        "Vérification annulée : {reason}"
+                    ))))
+                }));
+                break;
+            }
+            _ => {}
+        }
+    }
+    if let Ok(mut flow) = FLOW.lock() {
+        *flow = None;
+    }
+}
+
+/// Noms des 64 emoji de la vérification (spécification Matrix), en français.
+const EMOJI_FR: [&str; 64] = [
+    "Chien",
+    "Chat",
+    "Lion",
+    "Cheval",
+    "Licorne",
+    "Cochon",
+    "Éléphant",
+    "Lapin",
+    "Panda",
+    "Coq",
+    "Manchot",
+    "Tortue",
+    "Poisson",
+    "Poulpe",
+    "Papillon",
+    "Fleur",
+    "Arbre",
+    "Cactus",
+    "Champignon",
+    "Globe",
+    "Lune",
+    "Nuage",
+    "Feu",
+    "Banane",
+    "Pomme",
+    "Fraise",
+    "Maïs",
+    "Pizza",
+    "Gâteau",
+    "Cœur",
+    "Sourire",
+    "Robot",
+    "Chapeau",
+    "Lunettes",
+    "Clé à molette",
+    "Père Noël",
+    "Pouce levé",
+    "Parapluie",
+    "Sablier",
+    "Réveil",
+    "Cadeau",
+    "Ampoule",
+    "Livre",
+    "Crayon",
+    "Trombone",
+    "Ciseaux",
+    "Cadenas",
+    "Clé",
+    "Marteau",
+    "Téléphone",
+    "Drapeau",
+    "Train",
+    "Vélo",
+    "Avion",
+    "Fusée",
+    "Trophée",
+    "Ballon",
+    "Guitare",
+    "Trompette",
+    "Cloche",
+    "Ancre",
+    "Casque audio",
+    "Dossier",
+    "Épingle",
+];
+
 async fn report_encryption(client: &Client, apply: &Apply) {
     let verified = match client.encryption().get_own_device().await {
         Ok(Some(device)) => device.is_cross_signed_by_owner(),

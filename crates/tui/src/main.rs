@@ -425,8 +425,31 @@ fn handle_key(app: &mut App, key: KeyEvent) {
         }
         return;
     }
+    if let Some(verify) = app.engine.verify().cloned() {
+        use engine::{Command, Verify};
+        let command = match (verify, key.code) {
+            (Verify::Compare(_), KeyCode::Char('o' | 'O' | 'y' | 'Y')) => {
+                Some(Command::VerifyAnswer { matches: true })
+            }
+            (Verify::Compare(_), KeyCode::Char('n' | 'N')) => {
+                Some(Command::VerifyAnswer { matches: false })
+            }
+            (Verify::Done | Verify::Cancelled(_), _) | (_, KeyCode::Esc) => {
+                Some(Command::VerifyCancel)
+            }
+            _ => None,
+        };
+        if let Some(command) = command {
+            app.command(command);
+        }
+        return;
+    }
     if let Some(text) = &mut app.recovery {
         match key.code {
+            KeyCode::Tab => {
+                app.recovery = None;
+                app.command(engine::Command::VerifyStart);
+            }
             KeyCode::Enter => app.recovery_submit(),
             KeyCode::Esc => app.recovery = None,
             KeyCode::Backspace => {

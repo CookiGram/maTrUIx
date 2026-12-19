@@ -18,6 +18,7 @@ session = { path = "crates/session" }
 matrix-sdk = { version = "0.21.0", features = ["local-server"] }
 libc = "0.2"
 mime = "0.3"
+futures-util = "0.3"
 tokio = { version = "1.54.2", features = ["rt", "sync"] }
 serde = { version = "1.0.230", features = ["derive"] }
 sha2 = "0.11.3"

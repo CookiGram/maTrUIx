@@ -12,4 +12,5 @@ matrix-sdk.workspace = true
 tokio.workspace = true
 serde_json.workspace = true
 libc.workspace = true
+futures-util.workspace = true
 mime.workspace = true

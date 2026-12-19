@@ -327,6 +327,14 @@ pub enum Command {
         target: EventId,
         body: String,
     },
+    /// Vérifier cet appareil par emoji avec une autre de mes sessions.
+    VerifyStart,
+    /// Réponse à la comparaison : les emoji correspondent (ou non).
+    VerifyAnswer {
+        matches: bool,
+    },
+    /// Abandonner la vérification (ou fermer son résultat).
+    VerifyCancel,
     /// Envoyer un fichier (chemin local) dans un salon ou un fil.
     SendFile {
         target: Target,
@@ -360,6 +368,21 @@ impl std::fmt::Debug for Secret {
     }
 }
 
+/// Vérification de l'appareil par comparaison d'emoji, en cours.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Verify {
+    /// Demande envoyée ou reçue : attendre l'autre session.
+    Waiting,
+    /// Comparer ces emoji (symbole, nom) avec ceux de l'autre session.
+    Compare(Vec<(String, String)>),
+    /// Confirmé ici, en attente de l'autre session.
+    Confirmed,
+    /// Terminée : l'appareil est vérifié.
+    Done,
+    /// Annulée, avec la raison.
+    Cancelled(String),
+}
+
 /// Cet appareil peut-il lire les messages chiffrés ?
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Encryption {
@@ -387,6 +410,8 @@ pub struct Engine {
     #[serde(default)]
     encryption: Encryption,
     #[serde(default)]
+    verify: Option<Verify>,
+    #[serde(default)]
     spaces: Vec<Space>,
     /// Compteur des messages reçus ou envoyés (voir `Room::recent`).
     #[serde(default)]
@@ -409,6 +434,7 @@ impl Engine {
             activity_seq: 0,
             notice: String::new(),
             encryption: Encryption::Unknown,
+            verify: None,
             spaces: Vec::new(),
             next_event: 1,
             minute: 9 * 60,
@@ -446,6 +472,18 @@ impl Engine {
             }
             Command::SendFile { target, path } => self.send_file(target, path).map(|_| ()),
             Command::Download { .. } => Ok(()),
+            Command::VerifyStart => {
+                self.set_verify(Some(Verify::Waiting));
+                Ok(())
+            }
+            Command::VerifyAnswer { matches: true } => {
+                self.set_verify(Some(Verify::Confirmed));
+                Ok(())
+            }
+            Command::VerifyAnswer { matches: false } | Command::VerifyCancel => {
+                self.set_verify(None);
+                Ok(())
+            }
             Command::Delete { room, target, .. } => {
                 self.redact(room, target);
                 Ok(())
@@ -480,6 +518,17 @@ impl Engine {
 
     pub fn encryption(&self) -> Encryption {
         self.encryption
+    }
+
+    pub fn verify(&self) -> Option<&Verify> {
+        self.verify.as_ref()
+    }
+
+    pub fn set_verify(&mut self, verify: Option<Verify>) {
+        if self.verify != verify {
+            self.verify = verify;
+            self.revision += 1;
+        }
     }
 
     pub fn set_encryption(&mut self, encryption: Encryption) {

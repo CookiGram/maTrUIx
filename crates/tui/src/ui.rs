@@ -652,6 +652,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     draw_reactions(frame, app);
     draw_dialog(frame, app);
     draw_recovery(frame, app);
+    draw_verify(frame, app);
 }
 
 /// Modification ou suppression : carte au centre.
@@ -785,7 +786,7 @@ fn draw_recovery(frame: &mut Frame, app: &App) {
     };
     let area = frame.area();
     let width = area.width.saturating_sub(4).min(70);
-    let height = 9.min(area.height);
+    let height = 10.min(area.height);
     let card = Rect::new(
         area.x + (area.width - width) / 2,
         area.y + area.height.saturating_sub(height) / 2,
@@ -814,7 +815,84 @@ fn draw_recovery(frame: &mut Frame, app: &App) {
             "Entrée valider · Échap annuler · la clé n'est pas gardée",
             Style::new().fg(theme::DIM),
         ),
+        Line::styled(
+            "Tab : vérifier plutôt par emoji avec une autre session (Element)",
+            Style::new().fg(theme::ACCENT),
+        ),
     ];
+    frame.render_widget(Paragraph::new(lines), inner);
+}
+
+/// Vérification par emoji : attente, comparaison, résultat.
+fn draw_verify(frame: &mut Frame, app: &App) {
+    use engine::Verify;
+    let Some(verify) = app.engine.verify() else {
+        return;
+    };
+    let dim = Style::new().fg(theme::DIM);
+    let lines: Vec<Line> = match verify {
+        Verify::Waiting => vec![
+            Line::raw("Demande envoyée à tes autres sessions."),
+            Line::raw("Accepte-la dans Element (ou lance-la depuis Element)."),
+            Line::raw(""),
+            Line::styled("Échap annuler", dim),
+        ],
+        Verify::Compare(emojis) => {
+            let mut symbols = Vec::new();
+            let mut names = Vec::new();
+            for (symbol, name) in emojis {
+                let cell = 12;
+                symbols.push(Span::raw(format!("{:^w$}", symbol, w = cell - 1)));
+                names.push(Span::styled(format!("{:^w$}", name, w = cell), dim));
+            }
+            vec![
+                Line::raw("Ces emoji s'affichent-ils, dans le même ordre, sur l'autre session ?"),
+                Line::raw(""),
+                Line::from(symbols),
+                Line::from(names),
+                Line::raw(""),
+                Line::styled(
+                    "o : ils correspondent · n : ils diffèrent · Échap annuler",
+                    dim,
+                ),
+            ]
+        }
+        Verify::Confirmed => vec![
+            Line::raw("Confirmé ici : confirme aussi sur l'autre session."),
+            Line::raw(""),
+            Line::styled("Échap annuler", dim),
+        ],
+        Verify::Done => vec![
+            Line::styled(
+                "✓ Appareil vérifié : les messages chiffrés vont se déchiffrer.",
+                Style::new().fg(theme::ACCENT),
+            ),
+            Line::raw(""),
+            Line::styled("Une touche pour fermer", dim),
+        ],
+        Verify::Cancelled(reason) => vec![
+            Line::raw(reason.clone()),
+            Line::raw(""),
+            Line::styled("Une touche pour fermer", dim),
+        ],
+    };
+    let area = frame.area();
+    let width = area.width.saturating_sub(4).min(90);
+    let height = (lines.len() as u16 + 2).min(area.height);
+    let card = Rect::new(
+        area.x + (area.width - width) / 2,
+        area.y + area.height.saturating_sub(height) / 2,
+        width,
+        height,
+    );
+    frame.render_widget(ratatui::widgets::Clear, card);
+    let block = Block::bordered()
+        .border_type(BorderType::Rounded)
+        .title(" 🔒 Vérification par emoji ")
+        .border_style(Style::new().fg(theme::ACCENT))
+        .style(Style::new().bg(theme::CARD_BG));
+    let inner = block.inner(card);
+    frame.render_widget(block, card);
     frame.render_widget(Paragraph::new(lines), inner);
 }
 
@@ -1117,7 +1195,7 @@ fn draw_main(frame: &mut Frame, app: &mut App) {
         ));
     } else if app.engine.encryption() == engine::Encryption::Unverified {
         footer_spans.push(Span::styled(
-            " 🔒 Appareil non vérifié · V : clé de récupération  ",
+            " 🔒 Appareil non vérifié · V : vérifier (clé ou emoji)  ",
             Style::new().fg(theme::UNREAD),
         ));
     }
@@ -1377,6 +1455,33 @@ mod tests_rooms {
         assert_eq!(a.size, Some(7));
         assert!(last.body.is_empty());
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn comparer_les_emoji_de_verification() {
+        use engine::{Command, Verify};
+        let mut app = app();
+        app.command(Command::VerifyStart);
+        assert_eq!(app.engine.verify(), Some(&Verify::Waiting));
+        app.engine.set_verify(Some(Verify::Compare(vec![
+            ("🐶".into(), "Chien".into()),
+            ("🐷".into(), "Cochon".into()),
+        ])));
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 30)).unwrap();
+        terminal.draw(|f| super::draw(f, &mut app)).unwrap();
+        let screen: String = terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|c| c.symbol())
+            .collect();
+        assert!(screen.contains("Cochon") && screen.contains("ils correspondent"));
+        app.command(Command::VerifyAnswer { matches: true });
+        assert_eq!(app.engine.verify(), Some(&Verify::Confirmed));
+        app.command(Command::VerifyCancel);
+        assert_eq!(app.engine.verify(), None);
     }
 
     #[test]
