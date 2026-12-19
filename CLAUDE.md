@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## État du dépôt
 
-Le dépôt ne contient pour l'instant que `CAHIER-DES-CHARGES.md` (v0.2, **brouillon à valider**). Il n'y a ni code, ni build, ni tests, ni stack technique choisie. Le cahier des charges est la source de vérité ; le relire avant toute proposition.
+Le dépôt ne contient pour l'instant que `CAHIER-DES-CHARGES.md` (v0.3, **brouillon à valider**). Il n'y a ni code, ni build, ni tests, ni stack technique choisie. Le cahier des charges est la source de vérité ; le relire avant toute proposition.
 
 **Règle bloquante** (dernière ligne du cahier des charges) : aucun code, aucune publication, aucun changement du serveur Matrix et aucun branchement d'un compte de production avant la validation du cahier des charges. Tant que ce n'est pas validé, le travail se limite à la rédaction ou à la révision des spécifications et aux maquettes fictives. Demander confirmation avant d'initialiser un projet ou d'ajouter du code.
 
@@ -12,13 +12,13 @@ Mettre à jour ce fichier (commandes de build, lint, tests, architecture) dès q
 
 ## Produit visé (résumé)
 
-Client Matrix convivial, aussi fluide au clavier qu'à la souris, mono-serveur (Synapse + MAS) et mono-compte pour le pilote. Trois interfaces, vues du même état : navigateur (référence, en premier), terminal (dont onglets Rex, limites assumées) et client lourd (vue Web dans une enveloppe native). Malgré le nom du dépôt, **ce n'est pas un client terminal façon iamb**. Fils intercalés qui restent à leur place, lu/non-lu par fil, onglets par salon et par fil, administration par commandes `/admin` (API Admin MAS pour les comptes, Synapse pour salons/médias/signalements, élévation à la demande). Voir le cahier des charges pour le détail.
+Client Matrix convivial, aussi fluide au clavier qu'à la souris, mono-serveur (Synapse + MAS) et mono-compte. **V1 : un seul utilisateur, dans Rex uniquement** (aucun autre terminal pris en charge). **V2 : vue Web qui reproduit ce qui se passe dans Rex** (autre vue du même moteur), puis éventuellement un client lourd qui l'enveloppe. Ce n'est pas un client terminal façon iamb. Fils intercalés qui restent à leur place, lu/non-lu par fil, onglets par salon et par fil, administration par commandes `/admin` (API Admin MAS pour les comptes, Synapse pour salons/médias/signalements, élévation à la demande). Voir le cahier des charges pour le détail.
 
 ## Contraintes d'architecture déjà posées
 
-- **Hypothèse à valider** : un service local (un seul processus, découpé en modules : moteur, décision des alertes, affichage des alertes, routeur « ouvrir <adresse> ») détient la session Matrix et fait une seule synchronisation ; toutes les interfaces sont des vues du même état. En découlent la cohérence des brouillons et des non-lus entre les vues, une position de lecture propre à chaque vue et une seule notification par mention, même si le salon est ouvert dans deux vues.
-- Rex fournit les onglets (et peut-être les notifications) ; **aucune dépendance à Rex pour le protocole Matrix**.
-- **Piège Rex** : sur ce poste, `/opt/homebrew/bin/rex` est (R)?ex, un outil de déploiement Perl, qui masque la CLI du terminal Rex dans le PATH. Appeler `"$REX_BIN_DIR/rex"` (variable définie dans les onglets Rex). Commandes utiles : `window new <nom>`, `window ls --json`, `focus <nom>`, `run`.
+- **Moteur local** (modules : moteur, décision des alertes, affichage des alertes, routeur « ouvrir <adresse> », adaptateur Rex) : il détient l'unique session Matrix et fait une seule synchronisation ; chaque fenêtre Rex est un processus client, joint en V1 par une socket Unix 0600 (aucune écoute réseau ; API HTTP loopback seulement en V2 avec la vue Web). Le moteur ne connaît ni Rex ni le terminal, pour que la vue Web V2 soit un simple client de plus. En découlent la cohérence des brouillons et des non-lus entre les vues, une position de lecture propre à chaque vue et une seule notification par mention, même si le salon est ouvert dans deux vues.
+- Tout ce qui est propre à Rex (onglets, état, reprise, notifications, `rex open` pour MAS et Element Call) passe par un seul module d'adaptation ; **aucune dépendance à Rex pour le protocole Matrix**.
+- **Piège Rex** : sur ce poste, `/opt/homebrew/bin/rex` est (R)?ex, un outil de déploiement Perl, qui masque la CLI du terminal Rex dans le PATH. Appeler `"$REX_BIN_DIR/rex"` (variable définie dans les onglets Rex). Commandes utiles : `window new <nom>`, `window ls --json`, `focus <nom>`, `run`, `open <url>`, `block types`.
 - Pas d'Electron.
 - Réutiliser un SDK Matrix maintenu ; ne pas implémenter de chiffrement soi-même.
 - Les fils sont des fils Matrix standard (interopérables avec Element), affichés en ligne sous le message parent, sans volet latéral, et sans voler la position de défilement.
@@ -28,4 +28,4 @@ Client Matrix convivial, aussi fluide au clavier qu'à la souris, mono-serveur (
 
 ## Hors périmètre initial
 
-Multi-serveur, audio/vidéo intégrés au client (les salles vidéo s'ouvrent seulement dans le navigateur, via l'instance Element Call du serveur), applis mobiles, administration serveur destructive, exécution distante, moteur graphique dédié. En V1, l'administration se limite à la modération de salon et à la lecture côté serveur.
+Multi-serveur, audio/vidéo intégrés au client (les salles vidéo s'ouvrent seulement dans le navigateur, via l'instance Element Call du serveur), vue Web et client lourd (V2), autres terminaux que Rex, applis mobiles, administration serveur destructive, exécution distante, moteur graphique dédié. En V1, l'administration se limite à la modération de salon et à la lecture côté serveur.
