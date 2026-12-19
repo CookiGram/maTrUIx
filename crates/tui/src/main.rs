@@ -55,10 +55,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .get(1)
             .map(std::path::PathBuf::from)
             .unwrap_or_else(link::socket_path);
+        // Le compte n'est servi que sur la socket du mode réel : la maquette
+        // (--demo compris) reste fictive même si un compte est connecté.
+        let live_socket = path.file_name().is_some_and(|n| n == "live.sock");
         let account = config::path()
             .ok()
             .and_then(|p| config::load(&p).ok().flatten())
-            .filter(|c| c.account.is_some());
+            .filter(|c| live_socket && c.account.is_some());
         link::serve(&path, move |feed| match account {
             Some(config) => {
                 let user = config
@@ -78,7 +81,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         })?;
         return Ok(());
     }
-    let open = parse_args(args.into_iter())?;
+    // --demo : la maquette fictive, sans assistant ni compte (démonstrations).
+    let demo = args.iter().any(|a| a == "--demo");
+    let open = parse_args(args.into_iter().filter(|a| a != "--demo"))?;
 
     let mut terminal = ratatui::init();
     // En cas de plantage, rendre un terminal propre (souris, clavier, écran)
@@ -114,7 +119,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if let Some(config) = &settings {
         theme::select(&config.display.theme);
     }
-    if open.is_none() && setup_note.is_none() {
+    if demo {
+        settings = settings.map(|mut c| {
+            c.account = None;
+            c
+        });
+    }
+    if open.is_none() && setup_note.is_none() && !demo {
         // Pas de fichier : assistant ; pas encore de compte : connexion SSO.
         if settings.is_none() {
             match wizard::run(&mut terminal, &config_path)? {

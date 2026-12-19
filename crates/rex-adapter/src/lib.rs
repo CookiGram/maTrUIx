@@ -171,7 +171,51 @@ fn focus_window(listing: &str, window: &str) -> Result<(), RexError> {
         .ok_or_else(|| RexError::Output("champ « session_id » absent".into()))?;
     let input = serde_json::json!({ "session_id": session, "window_id": window }).to_string();
     run(&["api", "call", "session.focus_window", &input])?;
+    show_in_apps(session, window);
     Ok(())
+}
+
+/// L'application Rex garde son propre onglet affiché : on lui demande de
+/// montrer cette fenêtre (action « Aller à la session », `session.select`),
+/// pour chaque application connectée qui affiche cette session.
+fn show_in_apps(session: &str, window: &str) {
+    let Ok(listing) = run(&["api", "call", "client.list"]) else {
+        return;
+    };
+    for client in app_clients(&listing, session) {
+        let input = serde_json::json!({
+            "client_id": client,
+            "action": "session.select",
+            "args": { "session_id": session, "window_id": window },
+            "origin": "api",
+        })
+        .to_string();
+        let _ = run(&["api", "call", "client.perform", &input]);
+    }
+}
+
+/// Applications Rex (pas la ligne de commande) qui affichent cette session.
+fn app_clients(json: &str, session: &str) -> Vec<String> {
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(json) else {
+        return Vec::new();
+    };
+    value
+        .get("clients")
+        .and_then(|c| c.as_array())
+        .into_iter()
+        .flatten()
+        .filter(|c| c.pointer("/info/kind").and_then(|k| k.as_str()) == Some("app"))
+        .filter(|c| {
+            c.get("session_ids")
+                .and_then(|s| s.as_array())
+                .is_some_and(|ids| ids.iter().any(|id| id.as_str() == Some(session)))
+        })
+        .filter_map(|c| {
+            c.get("client_id")
+                .and_then(|i| i.as_str())
+                .map(str::to_owned)
+        })
+        .collect()
 }
 
 /// Ouvre une adresse dans le navigateur : par `rex open` (navigateur de la
@@ -226,5 +270,19 @@ mod tests {
         );
         assert!(window_labels("{}").is_err());
         assert!(window_labels("pas du json").is_err());
+    }
+
+    #[test]
+    fn applications_qui_affichent_la_session() {
+        let json = r#"{"clients": [
+            {"client_id": "client:app", "info": {"kind": "app"}, "session_ids": ["session:a", "session:b"]},
+            {"client_id": "client:cli", "info": {"kind": "cli"}, "session_ids": ["session:a"]},
+            {"client_id": "client:autre", "info": {"kind": "app"}, "session_ids": ["session:c"]}
+        ]}"#;
+        assert_eq!(
+            super::app_clients(json, "session:a"),
+            vec!["client:app".to_owned()]
+        );
+        assert!(super::app_clients("pas du json", "session:a").is_empty());
     }
 }
