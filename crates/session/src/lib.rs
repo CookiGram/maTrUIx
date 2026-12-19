@@ -31,6 +31,7 @@ use matrix_sdk::encryption::verification::{
 };
 use matrix_sdk::encryption::{BackupDownloadStrategy, EncryptionSettings};
 use matrix_sdk::media::{MediaFormat, MediaRequestParameters, MediaThumbnailSettings};
+use matrix_sdk::notification_settings::RoomNotificationMode;
 use matrix_sdk::room::MessagesOptions;
 use matrix_sdk::room::reply::{EnforceThread, Reply};
 use matrix_sdk::ruma::api::client::receipt::create_receipt::v3::ReceiptType as CreateReceiptType;
@@ -355,6 +356,23 @@ async fn run(
                         let _ = joined.send(content).await;
                     }
                 }
+                Command::SetMuted { room, muted } => {
+                    let Ok(id) = OwnedRoomId::try_from(room.0.as_str()) else {
+                        continue;
+                    };
+                    let settings = sender.notification_settings().await;
+                    let result = if muted {
+                        settings
+                            .set_room_notification_mode(&id, RoomNotificationMode::Mute)
+                            .await
+                    } else {
+                        settings.delete_user_defined_room_rules(&id).await
+                    };
+                    if let Err(e) = result {
+                        let text = format!("Réglage des alertes non enregistré : {e}");
+                        recovering(Box::new(move |engine| engine.set_notice(&text)));
+                    }
+                }
                 Command::AcceptInvite { room } => {
                     let Some(joined) = joined(&sender, &room) else {
                         continue;
@@ -437,6 +455,16 @@ async fn run(
         .map_err(|e| e.to_string())
 }
 
+/// Alertes coupées pour ce salon (règle de notification Matrix « muet »).
+async fn is_muted(room: &Room) -> bool {
+    room.client()
+        .notification_settings()
+        .await
+        .get_user_defined_room_notification_mode(room.room_id())
+        .await
+        == Some(RoomNotificationMode::Mute)
+}
+
 /// Invitations en attente : salon, nom, et personne qui invite.
 async fn refresh_invites(client: &Client, apply: &Apply) {
     for room in client.invited_rooms() {
@@ -500,10 +528,12 @@ async fn upsert_room(room: &Room, apply: &Apply) {
         (Some(me), Ok(levels)) => levels.user_can_redact_event_of_other(me),
         _ => false,
     };
+    let muted = is_muted(room).await;
     apply(Box::new(move |e| {
         e.upsert_room(id.clone(), &name, &topic);
         e.set_moderator(&id, moderator);
         e.set_invite(&id, &name, None);
+        e.set_muted(&id, muted);
     }));
 }
 
@@ -1216,6 +1246,9 @@ async fn alert_if_needed(room: &Room, event: &TimelineEvent, alert: &Alert) {
     }
     let direct = room.is_direct().await.unwrap_or(false);
     if !message.mention && !direct {
+        return;
+    }
+    if is_muted(room).await {
         return;
     }
     if let Ok(mut seen) = ALERTED.lock()

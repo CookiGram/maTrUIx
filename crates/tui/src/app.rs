@@ -398,6 +398,20 @@ impl App {
         self.engine.room(self.room_id())?.invite.as_deref()
     }
 
+    /// `M` : coupe ou rétablit les alertes du salon affiché.
+    pub fn toggle_mute(&mut self) {
+        let room = self.room_id().clone();
+        let Some(muted) = self.engine.room(&room).map(|r| !r.muted) else {
+            return;
+        };
+        self.status = if muted {
+            "Alertes coupées pour ce salon.".into()
+        } else {
+            "Alertes rétablies pour ce salon.".into()
+        };
+        self.act(Action::Engine(Command::SetMuted { room, muted }));
+    }
+
     /// Accepter (vrai) ou refuser l'invitation du salon affiché.
     pub fn answer_invite(&mut self, accept: bool) {
         if self.current_invite().is_none() {
@@ -710,7 +724,13 @@ impl App {
             },
         };
         let mentions: usize = match &self.pinned {
-            None => self.engine.rooms().iter().map(|r| r.mentions).sum(),
+            None => self
+                .engine
+                .rooms()
+                .iter()
+                .filter(|r| !r.muted)
+                .map(|r| r.mentions)
+                .sum(),
             Some(target) => self
                 .engine
                 .room(target.room())

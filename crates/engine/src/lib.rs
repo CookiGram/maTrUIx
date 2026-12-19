@@ -152,6 +152,9 @@ pub struct Room {
     /// Invitation en attente : nom de la personne qui invite.
     #[serde(default)]
     pub invite: Option<String>,
+    /// Alertes coupées pour ce salon (réglage Matrix, partagé avec Element).
+    #[serde(default)]
+    pub muted: bool,
 }
 
 impl Room {
@@ -167,6 +170,7 @@ impl Room {
             read_threads: HashMap::new(),
             history_complete: false,
             invite: None,
+            muted: false,
             activity: 0,
             recent: 0,
         }
@@ -281,6 +285,8 @@ pub struct RoomSummary {
     pub mentions: usize,
     /// Invitation en attente (nom de la personne qui invite).
     pub invite: Option<String>,
+    /// Alertes coupées.
+    pub muted: bool,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -345,6 +351,11 @@ pub enum Command {
         room: RoomId,
         body: String,
         reply_to: EventId,
+    },
+    /// Couper (ou rétablir) les alertes de ce salon.
+    SetMuted {
+        room: RoomId,
+        muted: bool,
     },
     /// Accepter l'invitation dans ce salon.
     AcceptInvite {
@@ -517,6 +528,10 @@ impl Engine {
                 }
                 Ok(())
             }
+            Command::SetMuted { room, muted } => {
+                self.set_muted(room, *muted);
+                Ok(())
+            }
             // Le serveur confirme en arrière-plan ; la liste suit tout de suite.
             Command::AcceptInvite { room } => {
                 let name = self.room(room).map(|r| r.name.clone()).unwrap_or_default();
@@ -664,6 +679,7 @@ impl Engine {
                 recent: r.recent,
                 mentions: r.unread_mentions(),
                 invite: r.invite.clone(),
+                muted: r.muted,
             })
             .collect()
     }
@@ -887,6 +903,15 @@ impl Engine {
     }
 
     /// Droit de supprimer les messages des autres dans ce salon.
+    pub fn set_muted(&mut self, room: &RoomId, muted: bool) {
+        if let Ok(room) = self.room_mut(room)
+            && room.muted != muted
+        {
+            room.muted = muted;
+            self.revision += 1;
+        }
+    }
+
     pub fn set_moderator(&mut self, room: &RoomId, moderator: bool) {
         if let Ok(room) = self.room_mut(room)
             && room.moderator != moderator

@@ -556,6 +556,7 @@ fn handle_key(app: &mut App, key: KeyEvent) {
         KeyCode::Char('V') if app.live => app.start_recovery(),
         KeyCode::Char('T') => app.next_theme(),
         KeyCode::Char('S') => app.next_style(),
+        KeyCode::Char('M') if app.live || app.pinned.is_none() => app.toggle_mute(),
         KeyCode::Tab => app.toggle_focus(),
         KeyCode::F(5) if !app.live => app.demo_late_reply(),
         KeyCode::F(6) if !app.live => app.demo_new_message(),

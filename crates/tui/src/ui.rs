@@ -507,6 +507,9 @@ fn draw_rooms(frame: &mut Frame, app: &App, area: Rect) -> Rect {
             name_style = name_style.add_modifier(Modifier::BOLD);
         }
         let mut pills = Vec::new();
+        if summary.muted {
+            pills.push(Span::styled("🔕 ", Style::new().fg(theme::dim()).bg(bg)));
+        }
         if summary.invite.is_some() {
             pills.push(Span::styled(
                 " ✉ invitation ",
@@ -699,6 +702,7 @@ const HELP: &[(&str, &[(&str, &str)])] = &[
             ("m", "revenir à la fenêtre principale (onglet)"),
             ("s  e", "tri des salons / espace suivant"),
             ("S  T", "style de conversation / thème suivant"),
+            ("M", "couper / rétablir les alertes du salon"),
             ("V", "vérifier cet appareil (clé ou emoji)"),
             ("q", "quitter"),
         ],
@@ -1867,6 +1871,17 @@ mod tests_rooms {
         let room = app.engine.room(app.room_id()).unwrap();
         let message = &room.main()[app.room_ui().selected];
         assert!(message.reactions.iter().any(|r| r.key == "🦀"));
+    }
+
+    #[test]
+    fn couper_les_alertes_du_salon() {
+        let mut app = app();
+        let room = app.room_id().clone();
+        app.toggle_mute();
+        assert!(app.engine.room(&room).unwrap().muted);
+        assert!(app.visible_rooms().iter().any(|r| r.id == room && r.muted));
+        app.toggle_mute();
+        assert!(!app.engine.room(&room).unwrap().muted);
     }
 
     #[test]
