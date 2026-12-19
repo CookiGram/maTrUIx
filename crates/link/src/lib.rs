@@ -26,8 +26,11 @@ use std::time::Duration;
 use engine::{Command, Engine, EventId, RoomId, demo};
 use serde::{Deserialize, Serialize};
 
-/// Délai avant l'arrêt du moteur quand plus aucune fenêtre n'est connectée.
+/// Délai avant l'arrêt du moteur quand plus aucune fenêtre n'est connectée :
+/// court pour la maquette ; long avec un vrai serveur, pour qu'une fenêtre
+/// rouverte retrouve tout de suite ses salons (la synchronisation continue).
 const IDLE_EXIT: Duration = Duration::from_secs(3);
+const IDLE_EXIT_LIVE: Duration = Duration::from_secs(10 * 60);
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum Action {
@@ -77,6 +80,7 @@ pub struct Host {
     question: Option<EventId>,
     demo_count: u32,
     outbox: Option<Outbox>,
+    idle_exit: Duration,
 }
 
 impl Host {
@@ -87,6 +91,7 @@ impl Host {
             question: Some(question),
             demo_count: 0,
             outbox: None,
+            idle_exit: IDLE_EXIT,
         }
     }
 
@@ -98,6 +103,7 @@ impl Host {
             question: None,
             demo_count: 0,
             outbox: Some(outbox),
+            idle_exit: IDLE_EXIT_LIVE,
         }
     }
 
@@ -201,9 +207,12 @@ fn watch_idle(shared: Arc<Mutex<Shared>>, path: PathBuf) {
         let step = Duration::from_millis(500);
         loop {
             std::thread::sleep(step);
-            let empty = shared.lock().map(|s| s.peers.is_empty()).unwrap_or(true);
+            let (empty, limit) = shared
+                .lock()
+                .map(|s| (s.peers.is_empty(), s.host.idle_exit))
+                .unwrap_or((true, IDLE_EXIT));
             idle = if empty { idle + step } else { Duration::ZERO };
-            if idle >= IDLE_EXIT {
+            if idle >= limit {
                 let _ = std::fs::remove_file(&path);
                 std::process::exit(0);
             }

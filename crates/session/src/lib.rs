@@ -213,15 +213,24 @@ async fn run(
         .unwrap_or_else(|| me.clone());
     apply(Box::new(move |e| e.set_me(UserId(me), &my_name)));
 
-    // Premier tour de synchronisation : la liste des salons ; puis l'historique
-    // récent de chacun, marqué comme lu (les accusés du serveur viendront).
+    // Salons connus de la base locale : affichés tout de suite, avant même de
+    // joindre le serveur.
+    for room in client.joined_rooms() {
+        upsert_room(&room, &apply).await;
+    }
+    // Rattrapage depuis le dernier passage (jeton gardé dans la base locale),
+    // puis l'historique récent de chaque salon, tous en parallèle, marqué lu
+    // (les accusés du serveur viendront).
     let first = client
         .sync_once(SyncSettings::default())
         .await
         .map_err(|e| e.to_string())?;
+    let mut loads = tokio::task::JoinSet::new();
     for room in client.joined_rooms() {
-        load_room(&room, &apply).await;
+        let apply = Arc::clone(&apply);
+        loads.spawn(async move { load_room(&room, &apply).await });
     }
+    while loads.join_next().await.is_some() {}
 
     // Envois des fenêtres vers le serveur.
     let sender = client.clone();
