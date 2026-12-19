@@ -34,6 +34,8 @@ pub enum LineKind {
     ReplyBody(usize, usize),
     Composer,
     Separator(usize),
+    /// Lignes vides ajoutées en haut pour ancrer une conversation courte en bas.
+    Padding,
     Blank(usize),
 }
 

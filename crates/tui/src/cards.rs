@@ -21,13 +21,15 @@ pub fn build(app: &App, room: &Room, ui: &RoomUi, width: usize) -> Timeline {
     // Largeur plafonnée : au-delà, les lignes deviennent difficiles à lire.
     let card_max = width.saturating_sub(CARD_X + 1).clamp(12, MAX_CARD);
     let text_max = card_max - 3;
+    // Les séparateurs s'alignent sur la largeur des cartes.
+    let band = (CARD_X + card_max).min(width);
     let main = room.main();
     let first_unread =
         (0..main.len()).find(|&i| !room.is_main_read(i) || ui.fresh.contains(&main[i].id));
 
     t.push(
         LineKind::Separator(0),
-        separator("Aujourd'hui", width, theme::DIM),
+        separator("Aujourd'hui", band, theme::DIM),
     );
 
     for (i, message) in main.iter().enumerate() {
@@ -37,7 +39,7 @@ pub fn build(app: &App, room: &Room, ui: &RoomUi, width: usize) -> Timeline {
         if Some(i) == first_unread {
             t.push(
                 LineKind::Separator(i + 1),
-                separator("nouveaux", width, theme::UNREAD),
+                separator("nouveaux", band, theme::UNREAD),
             );
         }
         let previous = i.checked_sub(1).map(|p| &main[p]);
@@ -61,8 +63,9 @@ pub fn build(app: &App, room: &Room, ui: &RoomUi, width: usize) -> Timeline {
         }
         t.header_line.push(t.lines.len());
         if !continuation {
+            // Aligné sur la ligne du nom (la ligne du haut est le bord de la carte).
             t.avatar(
-                t.lines.len(),
+                t.lines.len() + 1,
                 1,
                 user_key(&message.sender),
                 AvatarSize::Large,

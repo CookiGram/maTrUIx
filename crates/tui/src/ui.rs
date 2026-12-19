@@ -139,6 +139,29 @@ impl Timeline {
         self.kinds.push(kind);
     }
 
+    /// Conversation plus courte que la vue : la pousse en bas, comme une messagerie.
+    pub fn anchor_bottom(&mut self, height: usize) {
+        let pad = height.saturating_sub(self.lines.len());
+        if pad == 0 {
+            return;
+        }
+        let mut lines = vec![Line::raw(""); pad];
+        lines.append(&mut self.lines);
+        self.lines = lines;
+        let mut kinds = vec![LineKind::Padding; pad];
+        kinds.append(&mut self.kinds);
+        self.kinds = kinds;
+        for line in self.header_line.iter_mut().chain(self.block_end.iter_mut()) {
+            *line += pad;
+        }
+        if let Some(line) = self.composer_line.as_mut() {
+            *line += pad;
+        }
+        for slot in &mut self.avatars {
+            slot.line += pad;
+        }
+    }
+
     pub fn avatar(&mut self, line: usize, col: u16, key: String, size: AvatarSize) {
         self.avatars.push(AvatarSlot {
             line,
@@ -292,9 +315,10 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     let block = panel(format!(" {} ", room.name), app.focus == Focus::Timeline);
     let inner = block.inner(timeline_area);
     let height = usize::from(inner.height);
-    let t = match app.style {
+    let mut t = match app.style {
         TimelineStyle::Cards => cards::build(app, room, ui, usize::from(inner.width)),
     };
+    t.anchor_bottom(height);
 
     let mut scroll = ui.scroll;
     if let Some((kind, delta)) = ui.anchor
