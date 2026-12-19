@@ -8,6 +8,8 @@ Le cahier des charges `CAHIER-DES-CHARGES.md` (v0.3) est **validé depuis le 202
 
 **Règles** : aucun changement du serveur Matrix sans décision explicite. Le compte de production n'est branché qu'après validation de la connexion MAS, du chiffrement et de la vérification de l'appareil sur le compte de test (jalon 2), d'abord en lecture et sans `/admin`. Commits directement sur `main` tant que l'utilisateur est seul contributeur ; passer aux branches et pull requests si d'autres contributeurs arrivent.
 
+Dépôt : `CookiGram/maTrUIx` sur GitHub (public). Les chemins locaux et le service du Trousseau gardent le nom `matrix-terminal-client` : ne pas les renommer, la session et la base seraient perdues.
+
 ## Commandes
 
 Rust est géré par rustup (Homebrew, keg-only : `/opt/homebrew/opt/rustup/bin` dans le `PATH`) ; la version est épinglée par `rust-toolchain.toml`.

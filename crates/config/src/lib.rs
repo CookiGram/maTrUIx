@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 /// Page publique du client, demandée par MAS à l'enregistrement d'un client.
-pub const DEFAULT_PUBLIC_PAGE: &str = "https://github.com/PierreCsn/matrix-terminal-client";
+pub const DEFAULT_PUBLIC_PAGE: &str = "https://github.com/CookiGram/maTrUIx";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Config {

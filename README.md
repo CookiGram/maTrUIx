@@ -1,8 +1,8 @@
 <p align="center"><img src="assets/brand/logo-640.png" width="280" alt="Logo maTrUIx : un cochon à lunettes noires"></p>
 
-# matrix-terminal-client
+# maTrUIx
 
-Nom envisagé : **maTrUIx** (Matrix, TUI, UI… et une truie).
+Matrix, TUI, UI… et une truie.
 
 Client [Matrix](https://matrix.org) pour le terminal [Rex](https://terminaltrove.com/terminals/rex-terminal/), aussi agréable au clavier qu’à la souris : avatars et images dans le terminal, fils de discussion qui restent à leur place sous leur message, un salon ou un fil par onglet Rex. La connexion et les salles vidéo s’ouvrent dans le navigateur.
 
@@ -41,6 +41,7 @@ Client [Matrix](https://matrix.org) pour le terminal [Rex](https://terminaltrove
 Dans un onglet Rex :
 
 ```sh
+git clone https://github.com/CookiGram/maTrUIx.git && cd maTrUIx
 cargo build                 # la première compilation prend quelques minutes
 target/debug/matruix
 ```
@@ -84,6 +85,8 @@ Au premier lancement, l’assistant demande le nom de ton serveur, puis ouvre la
 La souris fonctionne aussi : clic pour choisir, molette pour faire défiler.
 
 ## Données locales
+
+Les données locales gardent le nom d’origine du projet (`matrix-terminal-client`), pour ne pas perdre une session existante.
 
 - **Configuration** : `~/.config/matrix-terminal-client/config.toml` (serveur, préférences ; aucun secret). Le supprimer relance l’assistant.
 - **Session et clé de la base locale** : dans le Trousseau macOS (service `matrix-terminal-client`).
