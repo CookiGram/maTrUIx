@@ -712,6 +712,7 @@ const HELP: &[(&str, &[(&str, &str)])] = &[
             ("M", "couper / rétablir les alertes du salon"),
             ("w", "membres du salon, message direct"),
             ("V", "vérifier cet appareil (clé ou emoji)"),
+            ("Clic droit", "menu du message ou du salon"),
             ("q", "quitter"),
         ],
     ),
