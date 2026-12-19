@@ -25,7 +25,9 @@ impl AvatarSize {
     }
 }
 
-const ASSETS: [(&str, &[u8]); 6] = [
+const ASSETS: [(&str, &[u8]); 7] = [
+    // Icône de l'application.
+    ("app", include_bytes!("../assets/avatars/app.png")),
     ("alice", include_bytes!("../assets/avatars/alice.png")),
     ("bob", include_bytes!("../assets/avatars/bob.png")),
     ("chloe", include_bytes!("../assets/avatars/chloe.png")),

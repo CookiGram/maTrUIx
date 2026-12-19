@@ -32,6 +32,7 @@ pub mod theme {
     pub const THREAD_BG: Color = Color::Rgb(27, 31, 40);
     pub const PANEL_SEL: Color = Color::Rgb(38, 48, 66);
     pub const KEY_BG: Color = Color::Rgb(58, 62, 76);
+    pub const BRAND: Color = Color::Rgb(70, 230, 110);
 }
 
 const PALETTE: [Color; 6] = [
@@ -195,8 +196,46 @@ fn panel(title: String, focused: bool) -> Block<'static> {
 
 fn draw_rooms(frame: &mut Frame, app: &App, area: Rect) -> Rect {
     let block = panel(" Conversations ".into(), app.focus == Focus::Rooms);
-    let inner = block.inner(area);
+    let panel_inner = block.inner(area);
     frame.render_widget(block, area);
+
+    // En-tête : icône et nom de l'application (nom provisoire).
+    let brand = Line::from(vec![
+        Span::raw("      "),
+        Span::styled(
+            "MaTrUIx",
+            Style::new().fg(theme::BRAND).add_modifier(Modifier::BOLD),
+        ),
+    ]);
+    let tagline = Line::from(vec![
+        Span::raw("      "),
+        Span::styled("maquette · salons fictifs", Style::new().fg(theme::DIM)),
+    ]);
+    frame.render_widget(
+        Paragraph::new(vec![brand, tagline]),
+        Rect::new(
+            panel_inner.x,
+            panel_inner.y,
+            panel_inner.width,
+            2.min(panel_inner.height),
+        ),
+    );
+    if panel_inner.height >= 2 {
+        render_avatar(
+            frame,
+            app,
+            "app",
+            AvatarSize::Large,
+            panel_inner.x + 1,
+            panel_inner.y,
+        );
+    }
+    let inner = Rect::new(
+        panel_inner.x,
+        panel_inner.y + 3,
+        panel_inner.width,
+        panel_inner.height.saturating_sub(3),
+    );
     let width = usize::from(inner.width);
     for (i, summary) in app.engine.rooms().into_iter().enumerate() {
         let y = inner.y + (i as u16) * 3;
