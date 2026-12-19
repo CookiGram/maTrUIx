@@ -555,6 +555,13 @@ fn handle_key(app: &mut App, key: KeyEvent) {
                 }
                 _ => {}
             },
+            // Salon où je suis invité : accepter ou refuser, rien d'autre.
+            Focus::Timeline if app.current_invite().is_some() => match key.code {
+                KeyCode::Enter | KeyCode::Char('y') => app.answer_invite(true),
+                KeyCode::Delete | KeyCode::Char('x') => app.answer_invite(false),
+                KeyCode::Left | KeyCode::Esc | KeyCode::Char('h') => app.leave_timeline(),
+                _ => {}
+            },
             Focus::Timeline => match key.code {
                 KeyCode::Up | KeyCode::Char('k') => app.move_selection(-1),
                 KeyCode::Down | KeyCode::Char('j') => app.move_selection(1),

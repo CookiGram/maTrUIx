@@ -382,7 +382,32 @@ impl App {
                 rooms.sort_by_cached_key(|r| r.name.to_lowercase());
             }
         }
+        // Invitations en tête (tri stable : leur ordre est gardé).
+        rooms.sort_by_key(|r| r.invite.is_none());
         rooms
+    }
+
+    /// Invitation en attente dans le salon affiché.
+    pub fn current_invite(&self) -> Option<&str> {
+        self.engine.room(self.room_id())?.invite.as_deref()
+    }
+
+    /// Accepter (vrai) ou refuser l'invitation du salon affiché.
+    pub fn answer_invite(&mut self, accept: bool) {
+        if self.current_invite().is_none() {
+            return;
+        }
+        let room = self.room_id().clone();
+        self.status = if accept {
+            "Invitation acceptée : chargement du salon…".into()
+        } else {
+            "Invitation refusée.".into()
+        };
+        self.act(Action::Engine(if accept {
+            Command::AcceptInvite { room }
+        } else {
+            Command::DeclineInvite { room }
+        }));
     }
 
     /// Salons affichés dans la colonne : tous, ou ceux qui correspondent à la

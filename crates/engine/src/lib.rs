@@ -149,6 +149,9 @@ pub struct Room {
     /// Tout l'historique est chargé (début de la conversation atteint).
     #[serde(default)]
     pub history_complete: bool,
+    /// Invitation en attente : nom de la personne qui invite.
+    #[serde(default)]
+    pub invite: Option<String>,
 }
 
 impl Room {
@@ -163,6 +166,7 @@ impl Room {
             read_main: 0,
             read_threads: HashMap::new(),
             history_complete: false,
+            invite: None,
             activity: 0,
             recent: 0,
         }
@@ -275,6 +279,8 @@ pub struct RoomSummary {
     pub recent: u64,
     /// Mentions non lues.
     pub mentions: usize,
+    /// Invitation en attente (nom de la personne qui invite).
+    pub invite: Option<String>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -339,6 +345,14 @@ pub enum Command {
         room: RoomId,
         body: String,
         reply_to: EventId,
+    },
+    /// Accepter l'invitation dans ce salon.
+    AcceptInvite {
+        room: RoomId,
+    },
+    /// Refuser l'invitation dans ce salon.
+    DeclineInvite {
+        room: RoomId,
     },
     /// Charger des messages plus anciens (en remontant dans la conversation).
     LoadOlder {
@@ -503,6 +517,16 @@ impl Engine {
                 }
                 Ok(())
             }
+            // Le serveur confirme en arrière-plan ; la liste suit tout de suite.
+            Command::AcceptInvite { room } => {
+                let name = self.room(room).map(|r| r.name.clone()).unwrap_or_default();
+                self.set_invite(room, &name, None);
+                Ok(())
+            }
+            Command::DeclineInvite { room } => {
+                self.remove_room(room);
+                Ok(())
+            }
             // La maquette n'a pas d'historique plus ancien.
             Command::LoadOlder { room } => {
                 if room.0.ends_with(":fictif")
@@ -639,8 +663,35 @@ impl Engine {
                 activity: r.activity,
                 recent: r.recent,
                 mentions: r.unread_mentions(),
+                invite: r.invite.clone(),
             })
             .collect()
+    }
+
+    /// Invitation dans un salon (créé s'il est inconnu) ; `None` : rejoint.
+    pub fn set_invite(&mut self, id: &RoomId, name: &str, inviter: Option<&str>) {
+        if !self.rooms.iter().any(|r| &r.id == id) {
+            if inviter.is_none() {
+                return;
+            }
+            self.rooms.push(Room::new(id.clone(), name.to_owned()));
+        }
+        if let Ok(room) = self.room_mut(id) {
+            let invite = inviter.map(str::to_owned);
+            if room.invite != invite {
+                room.invite = invite;
+                self.revision += 1;
+            }
+        }
+    }
+
+    /// Salon quitté (ou invitation refusée) : retiré de la liste.
+    pub fn remove_room(&mut self, id: &RoomId) {
+        let before = self.rooms.len();
+        self.rooms.retain(|r| &r.id != id);
+        if self.rooms.len() != before {
+            self.revision += 1;
+        }
     }
 
     /// Avance l'horloge fictive.

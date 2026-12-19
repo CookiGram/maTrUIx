@@ -507,6 +507,16 @@ fn draw_rooms(frame: &mut Frame, app: &App, area: Rect) -> Rect {
             name_style = name_style.add_modifier(Modifier::BOLD);
         }
         let mut pills = Vec::new();
+        if summary.invite.is_some() {
+            pills.push(Span::styled(
+                " ✉ invitation ",
+                Style::new()
+                    .bg(theme::accent())
+                    .fg(Color::Black)
+                    .add_modifier(Modifier::BOLD),
+            ));
+            pills.push(Span::styled(" ", Style::new().bg(bg)));
+        }
         if summary.mentions > 0 {
             pills.push(Span::styled(
                 format!(" @{} ", summary.mentions),
@@ -564,6 +574,10 @@ fn draw_rooms(frame: &mut Frame, app: &App, area: Rect) -> Rect {
                 }
             })
             .unwrap_or_default();
+        let preview = match &summary.invite {
+            Some(inviter) => format!("{inviter} t'invite"),
+            None => preview,
+        };
         let preview = pad_to(
             &truncate(&preview, width.saturating_sub(6)),
             width.saturating_sub(6),
@@ -1064,6 +1078,30 @@ fn draw_main(frame: &mut Frame, app: &mut App) {
         full.height.saturating_sub(band_h + gap),
     );
     let height = usize::from(inner.height);
+    if let Some(inviter) = room.invite.clone() {
+        frame.render_widget(block, timeline_area);
+        let lines = vec![
+            Line::raw(""),
+            Line::styled(
+                format!("✉ {inviter} t'invite dans « {} »", room.name),
+                Style::new().fg(theme::text()).add_modifier(Modifier::BOLD),
+            ),
+            Line::raw(""),
+            Line::styled(
+                "Entrée (ou y) : accepter · Suppr (ou x) : refuser",
+                Style::new().fg(theme::accent()),
+            ),
+            Line::styled(
+                "Les messages s'afficheront une fois l'invitation acceptée.",
+                Style::new().fg(theme::dim()),
+            ),
+        ];
+        frame.render_widget(
+            Paragraph::new(lines).alignment(ratatui::layout::Alignment::Center),
+            inner,
+        );
+        return;
+    }
     let mut t = match app.style {
         TimelineStyle::Cards | TimelineStyle::Bubbles | TimelineStyle::Flow => {
             cards::build(app, room, ui, usize::from(inner.width))
@@ -1739,6 +1777,36 @@ mod tests_rooms {
             .map(|c| c.symbol())
             .collect();
         assert!(screen.contains("↪"));
+    }
+
+    #[test]
+    fn invitation_acceptee_ou_refusee() {
+        let mut app = app();
+        let id = engine::RoomId("!invite:fictif".into());
+        app.engine.set_invite(&id, "Salon C", Some("Chloé"));
+        app.sync_rooms();
+        // Les invitations viennent en tête de la liste.
+        assert_eq!(app.visible_rooms()[0].id, id);
+        app.move_room(-100);
+        assert_eq!(app.current_invite(), Some("Chloé"));
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(120, 40)).unwrap();
+        terminal.draw(|f| super::draw(f, &mut app)).unwrap();
+        let screen: String = terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|c| c.symbol())
+            .collect();
+        assert!(screen.contains("t'invite"));
+        app.answer_invite(true);
+        assert_eq!(app.current_invite(), None);
+        app.engine.set_invite(&id, "Salon C", Some("Chloé"));
+        app.sync_rooms();
+        app.move_room(-100);
+        app.answer_invite(false);
+        assert!(app.engine.room(&id).is_none());
     }
 
     #[test]

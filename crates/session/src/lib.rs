@@ -298,6 +298,7 @@ async fn run(
         .await
         .map_err(|e| format!("synchronisation : {e}"))?;
     load_all(&client, &apply, false).await;
+    refresh_invites(&client, &apply).await;
     apply(Box::new(|e| e.set_notice("")));
     report_encryption(&client, &apply).await;
 
@@ -354,6 +355,29 @@ async fn run(
                         let _ = joined.send(content).await;
                     }
                 }
+                Command::AcceptInvite { room } => {
+                    let Some(joined) = joined(&sender, &room) else {
+                        continue;
+                    };
+                    match joined.join().await {
+                        Ok(()) => {
+                            let apply = Arc::clone(&recovering);
+                            tokio::spawn(async move { load_cached(&joined, &apply, true).await });
+                        }
+                        Err(e) => {
+                            let text = format!("Invitation non acceptée : {e}");
+                            recovering(Box::new(move |engine| engine.set_notice(&text)));
+                        }
+                    }
+                }
+                Command::DeclineInvite { room } => {
+                    if let Some(invited) = joined(&sender, &room)
+                        && let Err(e) = invited.leave().await
+                    {
+                        let text = format!("Invitation non refusée : {e}");
+                        recovering(Box::new(move |engine| engine.set_notice(&text)));
+                    }
+                }
                 Command::LoadOlder { room } => {
                     let (client, apply) = (sender.clone(), Arc::clone(&recovering));
                     tokio::spawn(async move { load_older(&client, &room, &apply).await });
@@ -382,6 +406,13 @@ async fn run(
             let apply = Arc::clone(&apply);
             let alert = Arc::clone(&alert);
             async move {
+                if !response.rooms.invited.is_empty() {
+                    refresh_invites(&client, &apply).await;
+                }
+                for room_id in response.rooms.left.keys() {
+                    let id = RoomId(room_id.to_string());
+                    apply(Box::new(move |e| e.remove_room(&id)));
+                }
                 for (room_id, update) in response.rooms.joined {
                     let Some(room) = client.get_room(&room_id) else {
                         continue;
@@ -404,6 +435,29 @@ async fn run(
         })
         .await
         .map_err(|e| e.to_string())
+}
+
+/// Invitations en attente : salon, nom, et personne qui invite.
+async fn refresh_invites(client: &Client, apply: &Apply) {
+    for room in client.invited_rooms() {
+        let id = RoomId(room.room_id().to_string());
+        let name = room
+            .display_name()
+            .await
+            .map(|n| n.to_string())
+            .unwrap_or_else(|_| id.0.clone());
+        let inviter = match room.invite_details().await {
+            Ok(invite) => invite
+                .inviter
+                .and_then(|m| m.display_name().map(str::to_owned))
+                .unwrap_or_else(|| invite.inviter_id.to_string()),
+            Err(_) => "quelqu'un".to_owned(),
+        };
+        if let Some(mxc) = room.avatar_url() {
+            fetch_avatar(room.client(), id.0.clone(), mxc, Arc::clone(apply));
+        }
+        apply(Box::new(move |e| e.set_invite(&id, &name, Some(&inviter))));
+    }
 }
 
 async fn upsert_room(room: &Room, apply: &Apply) {
@@ -449,6 +503,7 @@ async fn upsert_room(room: &Room, apply: &Apply) {
     apply(Box::new(move |e| {
         e.upsert_room(id.clone(), &name, &topic);
         e.set_moderator(&id, moderator);
+        e.set_invite(&id, &name, None);
     }));
 }
 
