@@ -3072,6 +3072,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "polish"
+version = "0.1.0"
+
+[[package]]
 name = "poly1305"
 version = "0.9.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4872,6 +4876,7 @@ dependencies = [
  "image",
  "libc",
  "link",
+ "polish",
  "ratatui",
  "ratatui-image",
  "rex-adapter",

@@ -13,6 +13,7 @@ path = "src/main.rs"
 
 [dependencies]
 engine.workspace = true
+polish.workspace = true
 link.workspace = true
 config.workspace = true
 session.workspace = true

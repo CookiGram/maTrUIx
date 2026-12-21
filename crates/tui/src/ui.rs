@@ -656,6 +656,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     draw_members(frame, app);
     draw_find(frame, app);
     draw_menu(frame, app);
+    draw_assist(frame, app);
     draw_help(frame, app);
 }
 
@@ -694,6 +695,10 @@ const HELP: &[(&str, &[(&str, &str)])] = &[
         &[
             ("i", "écrire dans le salon (Échap pour finir)"),
             ("Ctrl+w Ctrl+u", "effacer le mot / la ligne en écrivant"),
+            (
+                "Ctrl+R Ctrl+E",
+                "relire / réécrire le brouillon (Apple Intelligence, sur ce Mac)",
+            ),
             ("+", "réagir (1 à 8, ou un emoji tapé)"),
             ("e", "modifier mon message"),
             ("Suppr  x", "supprimer"),
@@ -964,6 +969,60 @@ fn draw_members(frame: &mut Frame, app: &App) {
     let inner = block.inner(card);
     frame.render_widget(block, card);
     frame.render_widget(Paragraph::new(lines), inner);
+}
+
+/// Proposition de Relire / Réécrire, à accepter ou refuser.
+fn draw_assist(frame: &mut Frame, app: &App) {
+    let Some(crate::app::Assist::Proposal { kind, text, .. }) = &app.assist else {
+        return;
+    };
+    let area = frame.area();
+    let width = area.width.saturating_sub(4).min(90);
+    let inner_width = usize::from(width.saturating_sub(4)).max(1);
+    let body: Vec<Line> = text
+        .lines()
+        .flat_map(|l| wrap(l, inner_width))
+        .map(|l| Line::styled(l, Style::new().fg(theme::text())))
+        .collect();
+    let height = (body.len() as u16 + 4).min(area.height.saturating_sub(2));
+    let card = Rect::new(
+        area.x + area.width.saturating_sub(width) / 2,
+        area.y + area.height.saturating_sub(height) / 2,
+        width,
+        height,
+    );
+    frame.render_widget(ratatui::widgets::Clear, card);
+    let block = Block::bordered()
+        .border_type(BorderType::Rounded)
+        .title(format!(
+            " {} · proposition d'Apple Intelligence ",
+            kind.label()
+        ))
+        .title_bottom(Line::from(vec![
+            Span::styled(
+                " Entrée ",
+                Style::new()
+                    .fg(theme::accent())
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(
+                "remplacer le brouillon (sans envoyer)  ",
+                Style::new().fg(theme::dim()),
+            ),
+            Span::styled(
+                "Échap ",
+                Style::new()
+                    .fg(theme::accent())
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled("garder le mien ", Style::new().fg(theme::dim())),
+        ]))
+        .border_style(Style::new().fg(theme::accent()))
+        .style(Style::new().bg(theme::card_bg()))
+        .padding(ratatui::widgets::Padding::new(1, 1, 1, 0));
+    let inner = block.inner(card);
+    frame.render_widget(block, card);
+    frame.render_widget(Paragraph::new(body), inner);
 }
 
 /// Menu contextuel (clic droit), au-dessus de tout le reste.
@@ -1459,7 +1518,12 @@ fn draw_main(frame: &mut Frame, app: &mut App) {
 
     // Raccourcis visibles à l'écran.
     let hints: &[(&str, &str)] = if app.composer.is_some() {
-        &[("Entrée", "envoyer"), ("Échap", "fermer, brouillon gardé")]
+        &[
+            ("Entrée", "envoyer"),
+            ("Ctrl+R", "relire"),
+            ("Ctrl+E", "réécrire"),
+            ("Échap", "fermer, brouillon gardé"),
+        ]
     } else if thread_tab {
         &[
             ("r", "répondre"),
@@ -2079,6 +2143,59 @@ mod tests_rooms {
         app.pending_direct = Some(other.clone());
         app.command(engine::Command::OpenDirect { user: other });
         assert_eq!(app.engine.rooms().len(), count);
+    }
+
+    #[test]
+    fn relire_et_reecrire_sans_rien_ecraser() {
+        use crate::app::Assist;
+        use std::sync::{Arc, Mutex};
+        let mut app = app();
+        let sent: Arc<Mutex<Vec<(polish::Kind, String)>>> = Arc::default();
+        let log = sent.clone();
+        app.assist_spawn = Some(Box::new(move |kind, draft| {
+            log.lock().unwrap().push((kind, draft));
+        }));
+        app.start_room_message();
+        let target = app.composer.clone().unwrap();
+        // Brouillon vide : rien n'est demandé.
+        app.start_assist(polish::Kind::Proofread);
+        assert!(app.assist.is_none() && sent.lock().unwrap().is_empty());
+
+        app.composer_edit(|t| t.push_str("la reunion et décaler"));
+        app.start_assist(polish::Kind::Proofread);
+        assert_eq!(sent.lock().unwrap()[0].1, "la reunion et décaler");
+        assert!(matches!(app.assist, Some(Assist::Working { .. })));
+        app.assist_done(Ok("La réunion est décalée.".into()));
+        assert!(matches!(app.assist, Some(Assist::Proposal { .. })));
+        // Proposition affichée ; Échap la refuse, le brouillon reste le mien.
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 30)).unwrap();
+        terminal.draw(|f| super::draw(f, &mut app)).unwrap();
+        app.assist_cancel();
+        assert_eq!(app.engine.draft(&target), "la reunion et décaler");
+
+        // Entrée applique, sans rien envoyer.
+        app.start_assist(polish::Kind::Rewrite);
+        app.assist_done(Ok("La réunion est décalée.".into()));
+        let before = app.engine.room(app.room_id()).unwrap().main().len();
+        app.assist_apply();
+        assert_eq!(app.engine.draft(&target), "La réunion est décalée.");
+        assert_eq!(app.engine.room(app.room_id()).unwrap().main().len(), before);
+
+        // Brouillon modifié pendant le traitement : la réponse est ignorée.
+        app.start_assist(polish::Kind::Proofread);
+        app.composer_edit(|t| t.push_str(" !"));
+        app.assist_done(Ok("Autre chose.".into()));
+        assert!(app.assist.is_none());
+        assert_eq!(app.engine.draft(&target), "La réunion est décalée. !");
+        assert!(app.status.contains("a changé"));
+
+        // Erreur du modèle : expliquée, brouillon intact.
+        app.start_assist(polish::Kind::Rewrite);
+        app.assist_done(Err("Apple Intelligence n'est pas activé".into()));
+        assert!(app.assist.is_none());
+        assert!(app.status.contains("n'est pas activé"));
+        assert_eq!(app.engine.draft(&target), "La réunion est décalée. !");
     }
 
     #[test]

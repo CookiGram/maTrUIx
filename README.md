@@ -27,6 +27,7 @@ A [Matrix](https://matrix.org) client for the [Rex](https://terminaltrove.com/te
 - **Drafts** shared between windows and kept in the encrypted local store: they survive a restart.
 - **Invitations**: at the top of the list (✉); Enter accepts, `x` declines.
 - **Quoted replies**: the quote (“↪ Alice: …”) is shown above the reply; `R` replies with a quote.
+- **Proofread and rewrite** (`Ctrl+R`, `Ctrl+E` while writing): the draft is corrected or rephrased by macOS's on-device model (Apple Intelligence, macOS 26 or later), on the Mac, with no network and no key. The proposal is shown first: Enter replaces the draft without sending it, Escape keeps yours. Disabled in a remote (SSH) session. Rewriting, done by a small model, may drop a greeting or add an emoji: read the proposal.
 - **Formatting**: bold, italic, `code`, code blocks, quotes, lists and links, both displayed and sent (Markdown, as in Element).
 - **Attachments**: images shown in the conversation (preview), files, sending a file or a copied screenshot.
 - **Room moderation**: delete someone else's message when my power level allows it (optional reason, local log without content).
@@ -43,6 +44,7 @@ A [Matrix](https://matrix.org) client for the [Rex](https://terminaltrove.com/te
 - macOS and the **Rex** terminal (other terminals are not supported).
 - Rust, via [rustup](https://rustup.rs); the version is pinned by `rust-toolchain.toml`.
 - A Matrix server with **MAS** (Matrix Authentication Service) authentication.
+- Optional, for proofreading and rewriting: macOS 26 or later with Apple Intelligence turned on. Everything else works without it.
 
 ## Running
 
@@ -81,6 +83,7 @@ The interface is in French for now.
 | `R` | reply quoting the selected message (outside a thread, as in Element) |
 | `+` | react to the selected message (1 to 8: 👍 ❤️ 😂 😮 😢 🎉 ✅ 👀, or a typed or pasted emoji then Enter; a second time removes it) |
 | `e` | edit my selected message |
+| `Ctrl+R` / `Ctrl+E` | while writing: proofread / rewrite the draft (Apple Intelligence, on this Mac) |
 | `a` | attach a file (dropped or typed path; empty: clipboard image) |
 | `d` | save the selected attachment to Downloads and open it |
 | `Delete` | delete the selected message (mine; someone else's if I moderate the room) |
@@ -117,6 +120,7 @@ Rust workspace (matrix-rust-sdk, ratatui, ratatui-image):
 | `config` | configuration file |
 | `rex-adapter` | everything specific to Rex: tabs, resume, status, opening the browser |
 | `tui` | interface: wizard, card-style conversation, startup screen |
+| `polish` | proofread / rewrite: Swift bridge to macOS's on-device model (Foundation Models) |
 
 ```sh
 cargo test                                  # tests

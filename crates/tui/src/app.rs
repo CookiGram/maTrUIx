@@ -215,6 +215,28 @@ pub enum Dialog {
     },
 }
 
+/// Relire ou réécrire le brouillon avec le modèle embarqué de macOS.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Assist {
+    /// Demande en cours ; `original` : brouillon envoyé au modèle.
+    Working {
+        kind: polish::Kind,
+        target: Target,
+        original: String,
+    },
+    /// Proposition à accepter (Entrée) ou refuser (Échap).
+    Proposal {
+        kind: polish::Kind,
+        target: Target,
+        original: String,
+        text: String,
+    },
+}
+
+/// Lance le traitement hors du fil de l'interface ; le résultat revient par
+/// `App::assist_done`.
+pub type AssistSpawn = Box<dyn Fn(polish::Kind, String)>;
+
 pub struct App {
     /// Copie locale de l'état du moteur (remplacée à chaque mise à jour).
     pub engine: Engine,
@@ -246,6 +268,9 @@ pub struct App {
     pub pending_direct: Option<engine::UserId>,
     /// Menu contextuel ouvert (clic droit).
     pub menu: Option<Menu>,
+    /// Relire / Réécrire (Ctrl+R / Ctrl+E en écrivant).
+    pub assist: Option<Assist>,
+    pub assist_spawn: Option<AssistSpawn>,
     /// Liens du message choisi, quand il y en a plusieurs (`u`).
     pub links: Option<Vec<String>>,
     /// Modification ou suppression en cours de confirmation.
@@ -302,6 +327,8 @@ impl App {
             links: None,
             find: None,
             menu: None,
+            assist: None,
+            assist_spawn: None,
             members: None,
             pending_direct: None,
             pending: None,
@@ -1464,6 +1491,103 @@ impl App {
         if let Target::Room(_) = target {
             self.composer = None;
             self.select_edge(true);
+        }
+    }
+
+    /// Ctrl+R (relire) / Ctrl+E (réécrire) : envoie tout le brouillon en cours au
+    /// modèle embarqué de macOS. Rien ne change tant que la proposition n'est pas
+    /// acceptée.
+    pub fn start_assist(&mut self, kind: polish::Kind) {
+        let Some(target) = self.composer.clone() else {
+            return;
+        };
+        let original = self.engine.draft(&target).to_owned();
+        if original.trim().is_empty() {
+            self.status = format!("{} : le brouillon est vide.", kind.label());
+            return;
+        }
+        let Some(spawn) = &self.assist_spawn else {
+            self.status = format!("{} : indisponible dans cette fenêtre.", kind.label());
+            return;
+        };
+        spawn(kind, original.clone());
+        self.status = format!("{} : en cours, sur ce Mac…", kind.label());
+        self.assist = Some(Assist::Working {
+            kind,
+            target,
+            original,
+        });
+    }
+
+    /// Résultat du modèle. Ignoré si la demande a été annulée ; refusé si le
+    /// brouillon a changé entre-temps (on n'écrase rien).
+    pub fn assist_done(&mut self, result: Result<String, String>) {
+        let Some(Assist::Working {
+            kind,
+            target,
+            original,
+        }) = self.assist.take()
+        else {
+            return;
+        };
+        if self.engine.draft(&target) != original {
+            self.status = format!(
+                "{} : le brouillon a changé entre-temps, proposition ignorée.",
+                kind.label()
+            );
+            return;
+        }
+        match result {
+            Ok(text) if text.trim().is_empty() => {
+                self.status = format!("{} : réponse vide, brouillon inchangé.", kind.label());
+            }
+            Ok(text) if text == original => {
+                self.status = format!("{} : rien à changer.", kind.label());
+            }
+            Ok(text) => {
+                self.status.clear();
+                self.assist = Some(Assist::Proposal {
+                    kind,
+                    target,
+                    original,
+                    text,
+                });
+            }
+            Err(reason) => {
+                self.status = format!("{} : {reason}. Brouillon inchangé.", kind.label());
+            }
+        }
+    }
+
+    /// Entrée : remplace le brouillon par la proposition, s'il n'a pas changé.
+    /// Rien n'est envoyé.
+    pub fn assist_apply(&mut self) {
+        let Some(Assist::Proposal {
+            kind,
+            target,
+            original,
+            text,
+        }) = self.assist.take()
+        else {
+            return;
+        };
+        if self.engine.draft(&target) != original {
+            self.status = format!(
+                "{} : le brouillon a changé, rien n'est remplacé.",
+                kind.label()
+            );
+            return;
+        }
+        self.act(Action::Engine(Command::SetDraft { target, text }));
+        self.status = format!("{} : appliqué. Entrée pour envoyer.", kind.label());
+    }
+
+    /// Échap : abandonne la demande ou la proposition ; le brouillon reste intact.
+    pub fn assist_cancel(&mut self) {
+        if let Some(Assist::Working { kind, .. } | Assist::Proposal { kind, .. }) =
+            self.assist.take()
+        {
+            self.status = format!("{} : annulé, brouillon inchangé.", kind.label());
         }
     }
 

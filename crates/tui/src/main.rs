@@ -38,6 +38,8 @@ use app::{App, Backend, Focus};
 enum Wake {
     Term(Event),
     Engine(Box<link::Update>),
+    /// Réponse du modèle embarqué (Relire / Réécrire).
+    Assist(Result<String, String>),
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -194,6 +196,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let title = open.clone();
     let mut app = App::new(engine, backend, open, avatars::Avatars::load(&picker));
+    // Relire / Réécrire : traitement sur ce Mac, dans un fil à part.
+    let assist_tx = wake_tx.clone();
+    app.assist_spawn = Some(Box::new(move |kind, draft| {
+        let tx = assist_tx.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(Wake::Assist(polish::run(kind, &draft)));
+        });
+    }));
     app.live = live;
     if let Some(config) = &settings {
         app.room_order = config.display.room_order;
@@ -377,6 +387,10 @@ fn run(
                 app.receive(*update);
                 continue;
             }
+            Ok(Wake::Assist(result)) => {
+                app.assist_done(result);
+                continue;
+            }
             Err(_) => return Ok(()),
         };
         match event {
@@ -435,8 +449,21 @@ fn handle_key(app: &mut App, key: KeyEvent) {
         app.quit = true;
         return;
     }
-    if app.composer.is_some() {
+    // Proposition de Relire / Réécrire : Entrée l'applique, Échap la refuse.
+    if matches!(app.assist, Some(app::Assist::Proposal { .. })) {
         match key.code {
+            KeyCode::Enter => app.assist_apply(),
+            KeyCode::Esc => app.assist_cancel(),
+            _ => {}
+        }
+        return;
+    }
+    if app.composer.is_some() {
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        match key.code {
+            KeyCode::Char('r') if ctrl => app.start_assist(polish::Kind::Proofread),
+            KeyCode::Char('e') if ctrl => app.start_assist(polish::Kind::Rewrite),
+            KeyCode::Esc if app.assist.is_some() => app.assist_cancel(),
             KeyCode::Enter => app.composer_send(),
             KeyCode::Esc => app.composer_close(),
             KeyCode::Backspace => app.composer_edit(|text| {

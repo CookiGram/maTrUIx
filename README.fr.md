@@ -27,6 +27,7 @@ Client [Matrix](https://matrix.org) pour le terminal [Rex](https://terminaltrove
 - **Brouillons** partagés entre les fenêtres et gardés dans la base locale chiffrée : ils survivent à un redémarrage.
 - **Invitations** : en tête de la liste (✉) ; Entrée accepte, `x` refuse.
 - **Réponses citées** : la citation (« ↪ Alice : … ») s’affiche au-dessus de la réponse ; `R` répond en citant.
+- **Relire et réécrire** (`Ctrl+R`, `Ctrl+E` en écrivant) : le brouillon est corrigé ou reformulé par le modèle embarqué de macOS (Apple Intelligence, macOS 26 ou plus récent), sur le Mac, sans réseau ni clé. La proposition s’affiche d’abord : Entrée remplace le brouillon sans l’envoyer, Échap le garde. Désactivé dans une session distante (SSH). La réécriture, faite par un petit modèle, peut retirer une salutation ou ajouter un emoji : relis la proposition.
 - **Mise en forme** : gras, italique, `code`, blocs de code, citations, listes et liens, à l’affichage comme à l’envoi (Markdown, comme dans Element).
 - **Pièces jointes** : images affichées dans la conversation (aperçu), fichiers, envoi d’un fichier ou d’une capture copiée.
 - **Modération du salon** : supprimer le message d’un autre quand mon niveau de pouvoir le permet (motif facultatif, journal local sans contenu).
@@ -43,6 +44,7 @@ Client [Matrix](https://matrix.org) pour le terminal [Rex](https://terminaltrove
 - macOS et le terminal **Rex** (les autres terminaux ne sont pas pris en charge).
 - Rust, par [rustup](https://rustup.rs) ; la version est fixée par `rust-toolchain.toml`.
 - Un serveur Matrix avec authentification **MAS** (Matrix Authentication Service).
+- Facultatif, pour Relire et Réécrire : macOS 26 ou plus récent avec Apple Intelligence activé. Sans lui, le reste fonctionne.
 
 ## Lancer
 
@@ -79,6 +81,7 @@ Au premier lancement, l’assistant demande le nom de ton serveur, puis ouvre la
 | `R` | répondre en citant le message choisi (hors fil, comme dans Element) |
 | `+` | réagir au message choisi (1 à 8 : 👍 ❤️ 😂 😮 😢 🎉 ✅ 👀, ou un emoji tapé ou collé puis Entrée ; une 2e fois retire) |
 | `e` | modifier mon message choisi |
+| `Ctrl+R` / `Ctrl+E` | en écrivant : relire / réécrire le brouillon (Apple Intelligence, sur ce Mac) |
 | `a` | joindre un fichier (glissé ou chemin tapé ; vide : image du presse-papiers) |
 | `d` | enregistrer la pièce jointe choisie dans Téléchargements et l'ouvrir |
 | `Suppr` | supprimer le message choisi (le mien ; celui d'un autre si je modère le salon) |
@@ -115,6 +118,7 @@ Espace de travail Rust (matrix-rust-sdk, ratatui, ratatui-image) :
 | `config` | fichier de configuration |
 | `rex-adapter` | tout ce qui est propre à Rex : onglets, reprise, état, ouverture du navigateur |
 | `tui` | interface : assistant, conversation en cartes, écran d’ouverture |
+| `polish` | Relire / Réécrire : pont Swift vers le modèle embarqué de macOS (Foundation Models) |
 
 ```sh
 cargo test                                  # tests
