@@ -222,7 +222,11 @@ fn app_clients(json: &str, session: &str) -> Vec<String> {
 /// machine où tourne Rex, même à distance) ; si Rex refuse (option « Remote
 /// Control » désactivée) ou hors de Rex, avec `open` de macOS.
 pub fn open_url(url: &str) -> Result<(), RexError> {
-    if let Ok(rex) = rex_bin()
+    // Pages Web : par Rex (navigateur de la machine où tourne l'application
+    // Rex). Autres adresses (element://…) : application de ce Mac, par macOS.
+    let web = url.starts_with("https://") || url.starts_with("http://");
+    if web
+        && let Ok(rex) = rex_bin()
         && Command::new(rex)
             .arg("open")
             .arg(url)

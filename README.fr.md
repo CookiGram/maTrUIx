@@ -112,6 +112,7 @@ Pour les appels, indique l’application d’appel Web de ton serveur dans la co
 [call]
 url = "https://element.exemple.org/#/room/{room}"         # Element Web du serveur
 # url = "https://call.exemple.org/room/#/?roomId={room}"  # ou Element Call
+# url = "element://vector/webapp/#/room/{room}"           # ou l’application Element du Mac
 ```
 
 Fichiers et dossiers ne sont lisibles que par toi. Le moteur partagé communique avec les fenêtres par une socket Unix privée, sans aucune écoute réseau.

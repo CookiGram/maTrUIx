@@ -604,7 +604,12 @@ impl App {
             Some(url) => {
                 self.open_url(&url);
                 if self.status.starts_with("Lien ouvert") {
-                    self.status = "Appel ouvert dans le navigateur.".into();
+                    self.status = if url.starts_with("http") {
+                        "Appel ouvert dans le navigateur.".into()
+                    } else {
+                        "Salon ouvert dans l'application d'appel : rejoins l'appel depuis là."
+                            .into()
+                    };
                 }
             }
             None => {

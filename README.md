@@ -114,6 +114,7 @@ For calls, set your server's web call app in the configuration; `{room}` is repl
 [call]
 url = "https://element.example.org/#/room/{room}"         # the server's Element Web
 # url = "https://call.example.org/room/#/?roomId={room}"  # or Element Call
+# url = "element://vector/webapp/#/room/{room}"           # or the Element app on the Mac
 ```
 
 Files and folders are readable by you only. The shared engine talks to the windows over a private Unix socket, with no network listener.

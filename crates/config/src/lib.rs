@@ -56,9 +56,17 @@ impl Call {
         let encoded: String = room
             .bytes()
             .map(|b| match b {
-                b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
-                    (b as char).to_string()
-                }
+                // `!` et `:` sont permis dans une ancre ou une requête, et Element
+                // les attend tels quels dans `#/room/!id:serveur`.
+                b'A'..=b'Z'
+                | b'a'..=b'z'
+                | b'0'..=b'9'
+                | b'-'
+                | b'.'
+                | b'_'
+                | b'~'
+                | b'!'
+                | b':' => (b as char).to_string(),
                 _ => format!("%{b:02X}"),
             })
             .collect();
@@ -194,7 +202,19 @@ mod call_tests {
         };
         assert_eq!(
             call.link("!abc:exemple.org").as_deref(),
-            Some("https://call.exemple.org/room/#/?roomId=%21abc%3Aexemple.org")
+            Some("https://call.exemple.org/room/#/?roomId=!abc:exemple.org")
+        );
+        let element = Call {
+            url: "element://vector/webapp/#/room/{room}".into(),
+        };
+        assert_eq!(
+            element.link("!abc:exemple.org").as_deref(),
+            Some("element://vector/webapp/#/room/!abc:exemple.org")
+        );
+        // Un caractère inattendu est encodé : il ne peut pas casser l'adresse.
+        assert_eq!(
+            element.link("!a#b:x").as_deref(),
+            Some("element://vector/webapp/#/room/!a%23b:x")
         );
         assert_eq!(Call::default().link("!abc:exemple.org"), None);
         let sans = Call {
