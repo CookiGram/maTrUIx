@@ -85,7 +85,7 @@ Un client Matrix convivial pour un usage quotidien sur un serveur Matrix. Il doi
 - **Langage et SDK** : Rust avec matrix-rust-sdk ; interface terminal avec ratatui (et ratatui-image pour le protocole graphique kitty).
 - **Jalon 1 — maquette fictive dans Rex** : moteur factice en mémoire avec deux salons fictifs, sans serveur ni compte. Il valide les fils qui restent à leur place, le dépliage et la réponse sur place, le lu/non-lu par fil, les onglets Rex, les avatars, la souris et la règle « n’écrire à l’écran que s’il y a du nouveau ».
 - **Jalon 2 — branchement Matrix** : vrai moteur sur matrix-rust-sdk, avec le compte de test d’abord (voir le prérequis « données de test »).
-- **Compte de production** : branché seulement après que le jalon 2 a validé la connexion MAS, le chiffrement et la vérification de l’appareil sur le compte de test (critère 3) ; d’abord en lecture et dans des salons de test, sans `/admin`.
+- **Compte de production** : branché seulement après que le jalon 2 a validé la connexion MAS, le chiffrement et la vérification de l’appareil sur le compte de test (critère 3) ; d’abord en lecture et dans des salons de test, sans `/admin`. **En service depuis le 2026-12-21**, sans `/admin`.
 
 ## Constats serveur (sysops, 2026-12-19, lecture seule)
 Détails techniques (versions, adresses internes, comptes) conservés côté sysops, hors de ce dépôt public.

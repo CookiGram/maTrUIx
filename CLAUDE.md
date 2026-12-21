@@ -6,7 +6,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 Le cahier des charges `CAHIER-DES-CHARGES.md` (v0.3) est **validé depuis le 2026-12-19** et reste la source de vérité ; le relire avant toute proposition. Pile retenue : Rust, matrix-rust-sdk, ratatui (+ ratatui-image). Jalon 1 en cours : maquette fictive dans Rex (moteur factice, deux salons fictifs, sans serveur ni compte).
 
-**Règles** : aucun changement du serveur Matrix sans décision explicite. Le compte de production n'est branché qu'après validation de la connexion MAS, du chiffrement et de la vérification de l'appareil sur le compte de test (jalon 2), d'abord en lecture et sans `/admin`. Commits directement sur `main` tant que l'utilisateur est seul contributeur ; passer aux branches et pull requests si d'autres contributeurs arrivent.
+**Règles** : aucun changement du serveur Matrix sans décision explicite. Le compte de production est utilisé au quotidien depuis le 2026-12-21 (connexion MAS, chiffrement et récupération validés), sans `/admin`. Les essais se font sur la maquette (`--demo`, configuration et socket isolées) : ne jamais envoyer, supprimer, couper ou créer quoi que ce soit sur le vrai compte pour tester. Commits directement sur `main` tant que l'utilisateur est seul contributeur ; passer aux branches et pull requests si d'autres contributeurs arrivent.
 
 Dépôt : `CookiGram/maTrUIx` sur GitHub (public). Les chemins locaux et le service du Trousseau gardent le nom `matrix-terminal-client` : ne pas les renommer, la session et la base seraient perdues.
 
