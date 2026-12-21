@@ -60,8 +60,18 @@ impl std::error::Error for RexError {}
 
 /// Chemin de la CLI du terminal Rex.
 pub fn rex_bin() -> Result<PathBuf, RexError> {
-    std::env::var_os("REX_BIN_DIR")
-        .map(|dir| PathBuf::from(dir).join("rex"))
+    if let Some(dir) = std::env::var_os("REX_BIN_DIR") {
+        return Ok(PathBuf::from(dir).join("rex"));
+    }
+    // Hors d'une fenêtre Rex (clic sur une alerte) : la CLI livrée avec
+    // l'application ; elle vise alors la session affichée par Rex.
+    let installed = std::env::var_os("HOME").map(|home| {
+        PathBuf::from(home).join(
+            "Library/Application Support/com.superlogical.rex/RexServer/Versions/Current/Rex Server.app/Contents/MacOS/rex",
+        )
+    });
+    installed
+        .filter(|path| path.is_file())
         .ok_or(RexError::NotInRex)
 }
 

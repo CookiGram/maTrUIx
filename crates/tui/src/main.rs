@@ -50,6 +50,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     unsafe { std::env::remove_var(rex_adapter::resume::TOKEN_VAR) };
 
     let args: Vec<String> = std::env::args().skip(1).collect();
+    // Chemin de la socket du mode réel (script d'installation, launchd).
+    if args.first().map(String::as_str) == Some("--live-socket") {
+        println!(
+            "{}",
+            link::socket_path().with_file_name("live.sock").display()
+        );
+        return Ok(());
+    }
+    // Clic sur une alerte : ouvrir la cible dans un onglet Rex et l'afficher.
+    if args.first().map(String::as_str) == Some("--rex-open") {
+        return rex_open(args.get(1).map(String::as_str).unwrap_or_default());
+    }
     if args.first().map(String::as_str) == Some("--engine-server") {
         // Processus du moteur partagé, lancé par la première fenêtre : relié au
         // serveur Matrix si un compte est connecté, sinon la maquette fictive.
@@ -64,7 +76,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .ok()
             .and_then(|p| config::load(&p).ok().flatten())
             .filter(|c| live_socket && c.account.is_some());
-        link::serve(&path, move |feed| match account {
+        // Moteur résident (launchd) : seulement pour un compte connecté.
+        let resident = args.iter().any(|a| a == "--resident");
+        if resident && account.is_none() {
+            return Ok(());
+        }
+        link::serve_with(&path, resident, move |feed| match account {
             Some(config) => {
                 let user = config
                     .account
@@ -336,6 +353,20 @@ fn restore_window_look() {
     let mut out = stdout();
     let _ = write!(out, "\x1b]111\x1b\\\x1b[23;0t");
     let _ = out.flush();
+}
+
+/// Ouvre une adresse (`room/…` ou `room/…/thread/…`) dans un onglet Rex
+/// dédié, comme `o`, puis met l'application Rex au premier plan. Appelé par
+/// l'application d'alertes quand on clique une alerte.
+fn rex_open(address: &str) -> Result<(), Box<dyn std::error::Error>> {
+    let target = engine::Target::parse(address).map_err(|e| format!("adresse invalide : {e:?}"))?;
+    let exe = std::env::current_exe()?.to_string_lossy().into_owned();
+    let command = [exe, "--open".to_owned(), target.to_address()];
+    rex_adapter::open(&target, &command, true)?;
+    let _ = std::process::Command::new("/usr/bin/open")
+        .args(["-a", "Rex"])
+        .status();
+    Ok(())
 }
 
 fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Option<Target>, String> {

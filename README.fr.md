@@ -59,6 +59,20 @@ target/debug/matruix
 
 Au premier lancement, l’assistant demande le nom de ton serveur, puis ouvre la connexion dans le navigateur. Pour découvrir l’interface sans compte : `target/debug/matruix --demo` (deux salons fictifs).
 
+### Installer pour l’usage quotidien
+
+```sh
+scripts/install.sh               # à relancer après chaque mise à jour
+matruix                          # ensuite, depuis n’importe quel onglet Rex
+```
+
+Le script installe une version optimisée dans `~/.local/bin/matruix`, puis :
+- **le moteur démarre à l’ouverture de session** (launchd) et reste actif sans fenêtre ouverte : les alertes de mention et de message direct arrivent même maTrUIx fermé ;
+- **une petite application d’alertes**, `~/Applications/maTrUIx.app` : un clic sur une alerte ouvre le salon ou le fil dans un onglet Rex. À la première alerte, macOS demande l’autorisation : accepte-la, ou active maTrUIx dans Réglages Système › Notifications ;
+- la règle de reprise de Rex (`~/.config/rex/init.lua`) pointe sur le programme installé.
+
+`scripts/install.sh --uninstall` retire tout cela, sans toucher à ta session ni à tes données.
+
 ## Raccourcis
 
 | Touche | Effet |
@@ -112,7 +126,6 @@ Pour les appels, indique l’application d’appel Web de ton serveur dans la co
 [call]
 url = "https://element.exemple.org/#/room/{room}"         # Element Web du serveur
 # url = "https://call.exemple.org/room/#/?roomId={room}"  # ou Element Call
-# url = "element://vector/webapp/#/room/{room}"           # ou l’application Element du Mac
 ```
 
 Fichiers et dossiers ne sont lisibles que par toi. Le moteur partagé communique avec les fenêtres par une socket Unix privée, sans aucune écoute réseau.

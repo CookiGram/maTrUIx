@@ -163,6 +163,17 @@ struct Shared {
 /// ne soit plus connectée depuis [`IDLE_EXIT`]. `make` fournit l'état de départ
 /// et reçoit un [`Feed`] pour les mises à jour venues du serveur.
 pub fn serve(path: &Path, make: impl FnOnce(Feed) -> Host) -> std::io::Result<()> {
+    serve_with(path, false, make)
+}
+
+/// Comme [`serve`] ; `resident` (moteur lancé par launchd à l'ouverture de
+/// session) : ne s'arrête jamais faute de fenêtre, et attend son tour si un
+/// autre moteur occupe déjà la socket.
+pub fn serve_with(
+    path: &Path,
+    resident: bool,
+    make: impl FnOnce(Feed) -> Host,
+) -> std::io::Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::DirBuilder::new()
             .recursive(true)
@@ -170,9 +181,12 @@ pub fn serve(path: &Path, make: impl FnOnce(Feed) -> Host) -> std::io::Result<()
             .create(dir)?;
         std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
     }
-    if UnixStream::connect(path).is_ok() {
-        // Un moteur tourne déjà.
-        return Ok(());
+    while UnixStream::connect(path).is_ok() {
+        // Un moteur tourne déjà : le résident prendra le relais à son arrêt.
+        if !resident {
+            return Ok(());
+        }
+        std::thread::sleep(Duration::from_secs(15));
     }
     let _ = std::fs::remove_file(path);
     let listener = UnixListener::bind(path)?;
@@ -190,7 +204,9 @@ pub fn serve(path: &Path, make: impl FnOnce(Feed) -> Host) -> std::io::Result<()
     if let Ok(mut s) = shared.lock() {
         s.host = host;
     }
-    watch_idle(Arc::clone(&shared), path.to_owned());
+    if !resident {
+        watch_idle(Arc::clone(&shared), path.to_owned());
+    }
 
     for stream in listener.incoming() {
         let Ok(stream) = stream else { continue };

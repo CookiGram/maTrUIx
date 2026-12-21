@@ -190,9 +190,10 @@ pub type Change = Box<dyn FnOnce(&mut Engine) + Send>;
 /// Démarre la session dans un fil à part : restauration depuis le Trousseau,
 /// chargement des salons, puis synchronisation continue. Renvoie de quoi
 /// transmettre les commandes des fenêtres (envois) au serveur.
-/// Affichage d'une alerte (titre, texte), décidée par le moteur : une seule
-/// par message, quel que soit le nombre de fenêtres. Jamais le texte du message.
-pub type Alert = Arc<dyn Fn(&str, &str) + Send + Sync>;
+/// Affichage d'une alerte (titre, texte, adresse de la cible à ouvrir au
+/// clic), décidée par le moteur : une seule par message, quel que soit le
+/// nombre de fenêtres. Jamais le texte du message.
+pub type Alert = Arc<dyn Fn(&str, &str, &str) + Send + Sync>;
 
 pub fn start(config: Config, apply: Apply, alert: Alert) -> impl Fn(&Command) + Send + 'static {
     let (tx, rx) = mpsc::unbounded_channel::<Command>();
@@ -1343,7 +1344,7 @@ static ALERTED: std::sync::LazyLock<std::sync::Mutex<std::collections::HashSet<S
 /// directe. Le texte du message n'y figure jamais.
 async fn alert_if_needed(room: &Room, event: &TimelineEvent, alert: &Alert) {
     let me = me_in(room).await;
-    let Some(Decoded::Message(message, _)) = decode(event, &me) else {
+    let Some(Decoded::Message(message, root)) = decode(event, &me) else {
         return;
     };
     if message.sender.0 == me.id {
@@ -1375,7 +1376,12 @@ async fn alert_if_needed(room: &Room, event: &TimelineEvent, alert: &Alert) {
     } else {
         format!("Nouveau message de {who}")
     };
-    alert("maTrUIx", &text);
+    let room_id = engine::RoomId(room.room_id().to_string());
+    let target = match root {
+        Some(root) => engine::Target::Thread(room_id, root),
+        None => engine::Target::Room(room_id),
+    };
+    alert("maTrUIx", &text, &target.to_address());
 }
 
 /// Historique récent demandé au serveur (après récupération des clés, pour

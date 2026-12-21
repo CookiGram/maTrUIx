@@ -59,6 +59,20 @@ target/debug/matruix
 
 On first launch, the wizard asks for your server name, then opens the sign-in in the browser. To explore the interface without an account: `target/debug/matruix --demo` (two fictional rooms).
 
+### Installing for daily use
+
+```sh
+scripts/install.sh               # run again after each update
+matruix                          # then, from any Rex tab
+```
+
+The script installs an optimized build in `~/.local/bin/matruix`, then:
+- **the engine starts at login** (launchd) and keeps running with no window open: mention and direct-message alerts arrive even when maTrUIx is closed;
+- **a small alerts app**, `~/Applications/maTrUIx.app`: clicking an alert opens the room or thread in a Rex tab. On the first alert, macOS asks for permission: accept it, or turn maTrUIx on in System Settings › Notifications;
+- Rex's resume rule (`~/.config/rex/init.lua`) points to the installed program.
+
+`scripts/install.sh --uninstall` removes all of this, without touching your session or data.
+
 The interface is in French for now.
 
 ## Shortcuts
@@ -114,7 +128,6 @@ For calls, set your server's web call app in the configuration; `{room}` is repl
 [call]
 url = "https://element.example.org/#/room/{room}"         # the server's Element Web
 # url = "https://call.example.org/room/#/?roomId={room}"  # or Element Call
-# url = "element://vector/webapp/#/room/{room}"           # or the Element app on the Mac
 ```
 
 Files and folders are readable by you only. The shared engine talks to the windows over a private Unix socket, with no network listener.
