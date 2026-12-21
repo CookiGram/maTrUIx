@@ -182,6 +182,7 @@ impl Wizard {
             },
             account: None,
             display: config::Display::default(),
+            call: config::Call::default(),
         })
     }
 

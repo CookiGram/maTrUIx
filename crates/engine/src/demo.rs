@@ -27,6 +27,8 @@ pub fn engine() -> (Engine, EventId) {
     engine.add_room(b.clone(), "Salon B · exploitation");
     let _ = engine.set_topic(&a, "Coordination de l'équipe, points hebdomadaires");
     let _ = engine.set_topic(&b, "Supervision, maintenances et alertes");
+    // Un appel en cours dans le salon A, pour voir l'affichage sans serveur.
+    engine.set_call(&a, false, vec![user("alice"), user("chloe")]);
 
     let say =
         |engine: &mut Engine, room: &RoomId, who: &str, body: &str, root: Option<&EventId>| {

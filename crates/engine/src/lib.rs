@@ -161,6 +161,12 @@ pub struct Room {
     /// Message direct : la personne avec qui.
     #[serde(default)]
     pub direct: Option<UserId>,
+    /// Salon vidéo (MSC3417) : on y entre par l'application d'appel.
+    #[serde(default)]
+    pub video: bool,
+    /// Participants de l'appel en cours (MatrixRTC) ; vide : pas d'appel.
+    #[serde(default)]
+    pub call: Vec<UserId>,
 }
 
 impl Room {
@@ -179,6 +185,8 @@ impl Room {
             muted: false,
             members: Vec::new(),
             direct: None,
+            video: false,
+            call: Vec::new(),
             activity: 0,
             recent: 0,
         }
@@ -295,6 +303,10 @@ pub struct RoomSummary {
     pub invite: Option<String>,
     /// Alertes coupées.
     pub muted: bool,
+    /// Salon vidéo.
+    pub video: bool,
+    /// Nombre de participants à l'appel en cours (0 : pas d'appel).
+    pub in_call: usize,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -709,6 +721,8 @@ impl Engine {
                 mentions: r.unread_mentions(),
                 invite: r.invite.clone(),
                 muted: r.muted,
+                video: r.video,
+                in_call: r.call.len(),
             })
             .collect()
     }
@@ -949,6 +963,17 @@ impl Engine {
             .iter()
             .find(|r| r.direct.as_ref() == Some(user) && r.invite.is_none())
             .map(|r| &r.id)
+    }
+
+    /// Salon vidéo, et participants de l'appel en cours.
+    pub fn set_call(&mut self, room: &RoomId, video: bool, call: Vec<UserId>) {
+        if let Ok(room) = self.room_mut(room)
+            && (room.video != video || room.call != call)
+        {
+            room.video = video;
+            room.call = call;
+            self.revision += 1;
+        }
     }
 
     pub fn set_muted(&mut self, room: &RoomId, muted: bool) {

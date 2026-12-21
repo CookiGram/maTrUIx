@@ -543,6 +543,14 @@ async fn upsert_room(room: &Room, apply: &Apply) {
         _ => false,
     };
     let muted = is_muted(room).await;
+    // Salon vidéo (MSC3417, ou l'ancien type d'Element) et appel en cours (MatrixRTC).
+    let video = room.is_call()
+        || matches!(room.room_type(), Some(t) if t.to_string() == "io.element.video");
+    let call: Vec<UserId> = room
+        .active_room_call_participants()
+        .into_iter()
+        .map(|u| UserId(u.to_string()))
+        .collect();
     // Membres présents (noms connus du moteur), et la personne d'un message direct.
     let mut members = Vec::new();
     let mut names = Vec::new();
@@ -571,6 +579,7 @@ async fn upsert_room(room: &Room, apply: &Apply) {
         e.set_moderator(&id, moderator);
         e.set_invite(&id, &name, None);
         e.set_muted(&id, muted);
+        e.set_call(&id, video, call);
     }));
 }
 

@@ -27,6 +27,7 @@ Client [Matrix](https://matrix.org) pour le terminal [Rex](https://terminaltrove
 - **Brouillons** partagés entre les fenêtres et gardés dans la base locale chiffrée : ils survivent à un redémarrage.
 - **Invitations** : en tête de la liste (✉) ; Entrée accepte, `x` refuse.
 - **Réponses citées** : la citation (« ↪ Alice : … ») s’affiche au-dessus de la réponse ; `R` répond en citant.
+- **Appels et salons vidéo** : un appel en cours est signalé dans la liste (📞 et le nombre de participants) et dans le bandeau du salon, avec qui y est ; `C` (ou le clic droit sur le salon) le rejoint dans le navigateur, avec l’application d’appel du serveur réglée dans la configuration. Le client n’embarque ni audio ni vidéo, et n’utilise aucun service d’appel tiers par défaut.
 - **Relire et réécrire** (`Ctrl+R`, `Ctrl+E` en écrivant) : le brouillon est corrigé ou reformulé par le modèle embarqué de macOS (Apple Intelligence, macOS 26 ou plus récent), sur le Mac, sans réseau ni clé. La proposition s’affiche d’abord : Entrée remplace le brouillon sans l’envoyer, Échap le garde. Désactivé dans une session distante (SSH). La réécriture, faite par un petit modèle, peut retirer une salutation ou ajouter un emoji : relis la proposition.
 - **Mise en forme** : gras, italique, `code`, blocs de code, citations, listes et liens, à l’affichage comme à l’envoi (Markdown, comme dans Element).
 - **Pièces jointes** : images affichées dans la conversation (aperçu), fichiers, envoi d’un fichier ou d’une capture copiée.
@@ -70,6 +71,7 @@ Au premier lancement, l’assistant demande le nom de ton serveur, puis ouvre la
 | `?` | tous les raccourcis |
 | `y` | copier le texte du message choisi |
 | `w` | membres du salon ; Entrée ouvre (ou crée) un message direct |
+| `C` | rejoindre l’appel du salon (ou entrer dans le salon vidéo) dans le navigateur |
 | `M` | couper ou rétablir les alertes du salon (🔕, réglage partagé avec Element) |
 | `S` | style de conversation suivant : cartes, bulles (les miennes à droite), flux aéré (gardé dans la configuration) |
 | `T` | thème suivant : Bleu nuit, Catppuccin Mocha, Tokyo Night, Nord, Gruvbox, Dracula (gardé dans la configuration) |
@@ -103,6 +105,14 @@ Les données locales gardent le nom d’origine du projet (`matrix-terminal-clie
 - **Session et clé de la base locale** : dans le Trousseau macOS (service `matrix-terminal-client`).
 - **Base du SDK Matrix**, chiffrée : `~/Library/Application Support/matrix-terminal-client/store`.
 - **Vignettes des avatars** : `~/Library/Caches/matrix-terminal-client/avatars`.
+
+Pour les appels, indique l’application d’appel Web de ton serveur dans la configuration ; `{room}` est remplacé par l’identifiant du salon :
+
+```toml
+[call]
+url = "https://element.exemple.org/#/room/{room}"         # Element Web du serveur
+# url = "https://call.exemple.org/room/#/?roomId={room}"  # ou Element Call
+```
 
 Fichiers et dossiers ne sont lisibles que par toi. Le moteur partagé communique avec les fenêtres par une socket Unix privée, sans aucune écoute réseau.
 

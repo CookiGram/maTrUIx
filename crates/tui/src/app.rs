@@ -165,6 +165,7 @@ pub enum MenuAction {
     RoomTabBackground,
     Mute,
     Members,
+    JoinCall,
     AcceptInvite,
     DeclineInvite,
 }
@@ -290,6 +291,8 @@ pub struct App {
     pub live: bool,
     /// Fichier de configuration où garder les préférences (absent en maquette).
     pub config_path: Option<std::path::PathBuf>,
+    /// Application d'appel Web du serveur (`[call] url` dans la configuration).
+    pub call: config::Call,
     /// Onglet consacré à un salon ou à un fil : il n'affiche que lui, en plein écran.
     pub pinned: Option<Target>,
     backend: Backend,
@@ -338,6 +341,7 @@ impl App {
             links: None,
             find: None,
             menu: None,
+            call: config::Call::default(),
             assist: None,
             assist_spawn: None,
             members: None,
@@ -585,6 +589,30 @@ impl App {
     }
 
     /// `M` : coupe ou rétablit les alertes du salon affiché.
+    /// `C` : rejoindre l'appel du salon (ou entrer dans le salon vidéo) dans le
+    /// navigateur, avec l'application d'appel du serveur. Le client n'embarque
+    /// ni audio ni vidéo.
+    pub fn join_call(&mut self) {
+        let Some(room) = self.engine.room(self.room_id()) else {
+            return;
+        };
+        if !room.video && room.call.is_empty() {
+            self.status = "Pas d'appel en cours dans ce salon.".into();
+            return;
+        }
+        match self.call.link(&room.id.0) {
+            Some(url) => {
+                self.open_url(&url);
+                if self.status.starts_with("Lien ouvert") {
+                    self.status = "Appel ouvert dans le navigateur.".into();
+                }
+            }
+            None => {
+                self.status = "Aucune application d'appel réglée : ajoute [call] url dans la configuration (voir le README).".into();
+            }
+        }
+    }
+
     pub fn toggle_mute(&mut self) {
         let room = self.room_id().clone();
         let Some(muted) = self.engine.room(&room).map(|r| !r.muted) else {
@@ -1800,15 +1828,23 @@ impl App {
                 MenuAction::RoomTabBackground,
             ),
             ("Membres…".into(), MenuAction::Members),
-            (
-                if room.muted {
-                    "Rétablir les alertes".into()
-                } else {
-                    "Couper les alertes".into()
-                },
-                MenuAction::Mute,
-            ),
         ]
+        .into_iter()
+        .chain((room.video || !room.call.is_empty()).then(|| {
+            (
+                "Rejoindre l'appel dans le navigateur".to_owned(),
+                MenuAction::JoinCall,
+            )
+        }))
+        .chain([(
+            if room.muted {
+                "Rétablir les alertes".into()
+            } else {
+                "Couper les alertes".into()
+            },
+            MenuAction::Mute,
+        )])
+        .collect()
     }
 
     fn message_menu(&self) -> Vec<(String, MenuAction)> {
@@ -1893,6 +1929,7 @@ impl App {
             MenuAction::RoomTabBackground => self.open_in_rex(false, false),
             MenuAction::Mute => self.toggle_mute(),
             MenuAction::Members => self.start_members(),
+            MenuAction::JoinCall => self.join_call(),
             MenuAction::AcceptInvite => self.answer_invite(true),
             MenuAction::DeclineInvite => self.answer_invite(false),
         }

@@ -423,6 +423,33 @@ fn draw_room_band(frame: &mut Frame, app: &App, room: &engine::Room, area: Rect)
             Style::new().bg(theme::accent()).fg(Color::Black),
         ));
     }
+    // Appel en cours (et qui y est), ou salon vidéo : on le rejoint avec C.
+    if !room.call.is_empty() || room.video {
+        let who: Vec<&str> = room
+            .call
+            .iter()
+            .map(|u| {
+                let name = app.engine.display_name(u);
+                name.split_whitespace().next().unwrap_or(name)
+            })
+            .collect();
+        let label = if who.is_empty() {
+            " 📹 Salon vidéo · C pour entrer ".to_owned()
+        } else {
+            format!(
+                " 📞 Appel en cours · {} · C pour rejoindre ",
+                who.join(", ")
+            )
+        };
+        first.push(Span::raw(" "));
+        first.push(Span::styled(
+            label,
+            Style::new()
+                .bg(Color::Rgb(120, 210, 140))
+                .fg(Color::Black)
+                .add_modifier(Modifier::BOLD),
+        ));
+    }
     let topic = if room.topic.is_empty() {
         String::from("Pas de sujet")
     } else {
@@ -509,6 +536,18 @@ fn draw_rooms(frame: &mut Frame, app: &App, area: Rect) -> Rect {
         let mut pills = Vec::new();
         if summary.muted {
             pills.push(Span::styled("🔕 ", Style::new().fg(theme::dim()).bg(bg)));
+        }
+        if summary.in_call > 0 {
+            pills.push(Span::styled(
+                format!(" 📞{} ", summary.in_call),
+                Style::new()
+                    .bg(Color::Rgb(120, 210, 140))
+                    .fg(Color::Black)
+                    .add_modifier(Modifier::BOLD),
+            ));
+            pills.push(Span::styled(" ", Style::new().bg(bg)));
+        } else if summary.video {
+            pills.push(Span::styled("📹 ", Style::new().bg(bg)));
         }
         if summary.invite.is_some() {
             pills.push(Span::styled(
@@ -699,6 +738,7 @@ const HELP: &[(&str, &[(&str, &str)])] = &[
                 "Ctrl+R Ctrl+E",
                 "relire / réécrire le brouillon (Apple Intelligence, sur ce Mac)",
             ),
+            ("C", "rejoindre l'appel du salon dans le navigateur"),
             ("+", "réagir (1 à 8, ou un emoji tapé)"),
             ("e", "modifier mon message"),
             ("Suppr  x", "supprimer"),
@@ -2215,6 +2255,47 @@ mod tests_rooms {
         assert_eq!(*app.room_id(), second);
         app.move_room(-1);
         assert_eq!(*app.room_id(), second);
+    }
+
+    #[test]
+    fn appel_en_cours_affiche_et_rejoint() {
+        use crate::app::MenuAction;
+        let mut app = app();
+        let a = engine::RoomId(engine::demo::SALON_A.into());
+        let index = app.rooms.iter().position(|r| *r == a).unwrap();
+        app.select_room(index);
+        assert!(
+            app.visible_rooms()
+                .iter()
+                .any(|r| r.id == a && r.in_call == 2)
+        );
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(140, 30)).unwrap();
+        terminal.draw(|f| super::draw(f, &mut app)).unwrap();
+        let screen: String = terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|c| c.symbol())
+            .collect();
+        assert!(screen.contains("Appel en cours"));
+        assert!(screen.contains("Alice, Chloé"));
+        // Sans application d'appel réglée : rien n'est ouvert, on explique.
+        app.join_call();
+        assert!(app.status.contains("Aucune application d'appel"));
+        // Le clic droit sur le salon propose de rejoindre l'appel.
+        let rooms = app.geometry.rooms_inner;
+        let rank = app.highlighted_room().unwrap() as u16;
+        app.right_click(rooms.x + 8, rooms.y + rank * 3);
+        let menu = app.menu.clone().unwrap();
+        assert!(menu.items.iter().any(|(_, a)| *a == MenuAction::JoinCall));
+        // Un salon sans appel ne le propose pas.
+        let b = engine::RoomId(engine::demo::SALON_B.into());
+        let index = app.rooms.iter().position(|r| *r == b).unwrap();
+        app.select_room(index);
+        app.join_call();
+        assert!(app.status.contains("Pas d'appel"));
     }
 
     #[test]

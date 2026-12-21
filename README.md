@@ -27,6 +27,7 @@ A [Matrix](https://matrix.org) client for the [Rex](https://terminaltrove.com/te
 - **Drafts** shared between windows and kept in the encrypted local store: they survive a restart.
 - **Invitations**: at the top of the list (✉); Enter accepts, `x` declines.
 - **Quoted replies**: the quote (“↪ Alice: …”) is shown above the reply; `R` replies with a quote.
+- **Calls and video rooms**: an ongoing call is shown in the list (📞 and the number of participants) and in the room banner, with who is in it; `C` (or right-clicking the room) joins it in the browser, using the server's call app set in the configuration. The client embeds no audio or video, and uses no third-party call service by default.
 - **Proofread and rewrite** (`Ctrl+R`, `Ctrl+E` while writing): the draft is corrected or rephrased by macOS's on-device model (Apple Intelligence, macOS 26 or later), on the Mac, with no network and no key. The proposal is shown first: Enter replaces the draft without sending it, Escape keeps yours. Disabled in a remote (SSH) session. Rewriting, done by a small model, may drop a greeting or add an emoji: read the proposal.
 - **Formatting**: bold, italic, `code`, code blocks, quotes, lists and links, both displayed and sent (Markdown, as in Element).
 - **Attachments**: images shown in the conversation (preview), files, sending a file or a copied screenshot.
@@ -72,6 +73,7 @@ The interface is in French for now.
 | `?` | all shortcuts |
 | `y` | copy the selected message's text |
 | `w` | room members; Enter opens (or creates) a direct message |
+| `C` | join the room's call (or enter the video room) in the browser |
 | `M` | mute or unmute the room's alerts (🔕, setting shared with Element) |
 | `S` | next conversation style: cards, bubbles (mine on the right), airy flow (saved in the configuration) |
 | `T` | next theme: Night blue, Catppuccin Mocha, Tokyo Night, Nord, Gruvbox, Dracula (saved in the configuration) |
@@ -105,6 +107,14 @@ Local data keeps the project's original name (`matrix-terminal-client`), so an e
 - **Session and local store key**: in the macOS Keychain (service `matrix-terminal-client`).
 - **Matrix SDK store**, encrypted: `~/Library/Application Support/matrix-terminal-client/store`.
 - **Avatar thumbnails**: `~/Library/Caches/matrix-terminal-client/avatars`.
+
+For calls, set your server's web call app in the configuration; `{room}` is replaced by the room ID:
+
+```toml
+[call]
+url = "https://element.example.org/#/room/{room}"         # the server's Element Web
+# url = "https://call.example.org/room/#/?roomId={room}"  # or Element Call
+```
 
 Files and folders are readable by you only. The shared engine talks to the windows over a private Unix socket, with no network listener.
 

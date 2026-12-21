@@ -26,6 +26,44 @@ pub struct Config {
     /// Préférences d'affichage.
     #[serde(default)]
     pub display: Display,
+    /// Application d'appel Web du serveur (salles vidéo, appels).
+    #[serde(default, skip_serializing_if = "Call::is_empty")]
+    pub call: Call,
+}
+
+/// Application d'appel ouverte dans le navigateur. `url` contient `{room}`,
+/// remplacé par l'identifiant du salon, par exemple
+/// `https://element.exemple.org/#/room/{room}` (Element Web du serveur) ou
+/// `https://call.exemple.org/room/#/?roomId={room}` (Element Call).
+/// Vide : aucune application (aucun service tiers par défaut).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Call {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub url: String,
+}
+
+impl Call {
+    pub fn is_empty(&self) -> bool {
+        self.url.is_empty()
+    }
+
+    /// Adresse à ouvrir pour ce salon, si une application est réglée.
+    pub fn link(&self, room: &str) -> Option<String> {
+        let url = self.url.trim();
+        if url.is_empty() || !url.contains("{room}") {
+            return None;
+        }
+        let encoded: String = room
+            .bytes()
+            .map(|b| match b {
+                b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
+                    (b as char).to_string()
+                }
+                _ => format!("%{b:02X}"),
+            })
+            .collect();
+        Some(url.replace("{room}", &encoded))
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -146,6 +184,27 @@ pub fn save(path: &Path, config: &Config) -> Result<(), Error> {
 }
 
 #[cfg(test)]
+mod call_tests {
+    use super::Call;
+
+    #[test]
+    fn adresse_de_l_appel() {
+        let call = Call {
+            url: "https://call.exemple.org/room/#/?roomId={room}".into(),
+        };
+        assert_eq!(
+            call.link("!abc:exemple.org").as_deref(),
+            Some("https://call.exemple.org/room/#/?roomId=%21abc%3Aexemple.org")
+        );
+        assert_eq!(Call::default().link("!abc:exemple.org"), None);
+        let sans = Call {
+            url: "https://call.exemple.org/".into(),
+        };
+        assert_eq!(sans.link("!abc:exemple.org"), None);
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -170,6 +229,9 @@ mod tests {
                 room_order: RoomOrder::Alphabetical,
                 theme: "nord".into(),
                 style: "bulles".into(),
+            },
+            call: Call {
+                url: "https://element.exemple.org/#/room/{room}".into(),
             },
         };
         save(&path, &config).unwrap();
