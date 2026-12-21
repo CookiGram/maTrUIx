@@ -134,6 +134,17 @@ pub struct Geometry {
     pub scroll: usize,
     /// Taille de l'écran au dernier rendu (placement des menus).
     pub screen: Rect,
+    /// Liens visibles dans la conversation : ligne et colonnes à l'écran, adresse.
+    pub links: Vec<LinkSpot>,
+}
+
+/// Morceau de lien affiché (un lien coupé sur deux lignes en donne deux).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LinkSpot {
+    pub row: u16,
+    pub x: u16,
+    pub width: u16,
+    pub url: String,
 }
 
 /// Ce que fait une entrée de menu contextuel.
@@ -1417,6 +1428,15 @@ impl App {
     }
 
     /// Ouvre une adresse web dans le navigateur.
+    /// Adresse du lien affiché à ce point de l'écran, s'il y en a un.
+    pub fn link_at(&self, column: u16, row: u16) -> Option<String> {
+        self.geometry
+            .links
+            .iter()
+            .find(|s| s.row == row && column >= s.x && column < s.x + s.width)
+            .map(|s| s.url.clone())
+    }
+
     pub fn open_url(&mut self, url: &str) {
         self.links = None;
         self.status = match rex_adapter::open_url(url) {
@@ -1677,6 +1697,11 @@ impl App {
         }
         let timeline = self.geometry.timeline_inner;
         if !timeline.contains((column, row).into()) {
+            return;
+        }
+        // Un clic sur un lien l'ouvre dans le navigateur.
+        if let Some(url) = self.link_at(column, row) {
+            self.open_url(&url);
             return;
         }
         self.focus = Focus::Timeline;

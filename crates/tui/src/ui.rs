@@ -971,6 +971,49 @@ fn draw_members(frame: &mut Frame, app: &App) {
     frame.render_widget(Paragraph::new(lines), inner);
 }
 
+/// Liens visibles : les morceaux soulignés du texte d'un message, rattachés à
+/// l'adresse du message qui les contient (un lien coupé par le retour à la
+/// ligne garde son adresse complète).
+fn link_spots(
+    room: &engine::Room,
+    lines: &[Line<'static>],
+    kinds: &[LineKind],
+    area: Rect,
+) -> Vec<crate::app::LinkSpot> {
+    let mut spots = Vec::new();
+    for (row, (line, kind)) in lines.iter().zip(kinds).enumerate() {
+        let message = match *kind {
+            LineKind::Body(i) => room.main().get(i),
+            LineKind::ReplyBody(i, r) => room.main().get(i).and_then(|m| room.thread(&m.id).get(r)),
+            _ => None,
+        };
+        let Some(message) = message else { continue };
+        let urls = crate::format::urls(&message.body);
+        if urls.is_empty() {
+            continue;
+        }
+        let mut x = 0u16;
+        for span in &line.spans {
+            let width = span.width() as u16;
+            let fragment = span.content.trim();
+            if span.style.add_modifier.contains(Modifier::UNDERLINED)
+                && !fragment.is_empty()
+                && let Some(url) = urls.iter().find(|u| u.contains(fragment))
+            {
+                let lead = (span.content.len() - span.content.trim_start().len()) as u16;
+                spots.push(crate::app::LinkSpot {
+                    row: area.y + row as u16,
+                    x: area.x + x + lead,
+                    width: fragment.chars().count() as u16,
+                    url: url.clone(),
+                });
+            }
+            x += width;
+        }
+    }
+    spots
+}
+
 /// Proposition de Relire / Réécrire, à accepter ou refuser.
 fn draw_assist(frame: &mut Frame, app: &App) {
     let Some(crate::app::Assist::Proposal { kind, text, .. }) = &app.assist else {
@@ -1434,6 +1477,7 @@ fn draw_main(frame: &mut Frame, app: &mut App) {
     }
     let end = (scroll + height).min(t.lines.len());
     let visible = t.lines[scroll.min(end)..end].to_vec();
+    app.geometry.links = link_spots(room, &visible, &t.kinds[scroll.min(end)..end], inner);
     frame.render_widget(block, timeline_area);
     if band_h > 0 {
         draw_room_band(frame, app, room, band);
@@ -2171,6 +2215,32 @@ mod tests_rooms {
         assert_eq!(*app.room_id(), second);
         app.move_room(-1);
         assert_eq!(*app.room_id(), second);
+    }
+
+    #[test]
+    fn liens_cliquables_dans_la_conversation() {
+        let mut app = app();
+        app.start_room_message();
+        app.composer_edit(|t| {
+            t.push_str("le compte rendu est ici https://exemple.org/compte-rendu merci")
+        });
+        app.composer_send();
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 30)).unwrap();
+        terminal.draw(|f| super::draw(f, &mut app)).unwrap();
+        let spot = app.geometry.links.first().cloned().expect("lien repéré");
+        assert_eq!(spot.url, "https://exemple.org/compte-rendu");
+        // Le texte à cet endroit de l'écran est bien le lien.
+        let buffer = terminal.backend().buffer();
+        let shown: String = (spot.x..spot.x + spot.width)
+            .map(|x| buffer[(x, spot.row)].symbol().to_owned())
+            .collect();
+        assert!(spot.url.contains(&shown) && shown.starts_with("https://"));
+        assert_eq!(
+            app.link_at(spot.x, spot.row).as_deref(),
+            Some(spot.url.as_str())
+        );
+        assert_eq!(app.link_at(spot.x + spot.width, spot.row), None);
     }
 
     #[test]

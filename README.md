@@ -95,7 +95,7 @@ The interface is in French for now.
 
 **Vim shortcuts**, on top of the usual keys: `j` `k` (down, up), `h` `l` (list, conversation), `gg` `G` (top, bottom), `Ctrl+u` `Ctrl+d` (half page), `Ctrl+b` `Ctrl+f` (page), `za` `zo` `zc` (thread), `x` (delete), `y` (copy); while writing, `Ctrl+w` and `Ctrl+u` delete the word and the line.
 
-The mouse works too: click to select, wheel to scroll, **right-click** for a menu of what is underneath. On a message: unfold the thread, reply, quote, react, copy, open the link or attachment, thread in a tab, edit or delete depending on your rights. On a room: open, Rex tab, members, mute alerts, or answer an invitation.
+The mouse works too: click to select, click a link to open it in the browser, wheel to scroll, **right-click** for a menu of what is underneath. On a message: unfold the thread, reply, quote, react, copy, open the link or attachment, thread in a tab, edit or delete depending on your rights. On a room: open, Rex tab, members, mute alerts, or answer an invitation.
 
 ## Local data
 
