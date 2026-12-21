@@ -625,11 +625,15 @@ impl App {
         }
     }
 
-    /// Rang, dans la colonne, de la conversation mise en évidence.
+    /// Rang, dans la colonne affichée (filtre d'espace compris), de la
+    /// conversation mise en évidence ; aucun si elle est filtrée.
     pub fn highlighted_room(&self) -> Option<usize> {
         match &self.search {
             Some((_, pick)) => Some(*pick),
-            None => (!self.rooms.is_empty()).then_some(self.current),
+            None => {
+                let current = self.rooms.get(self.current)?;
+                self.visible_rooms().iter().position(|r| r.id == *current)
+            }
         }
     }
 
@@ -989,8 +993,19 @@ impl App {
         if self.pinned.is_some() {
             return;
         }
-        let next = self.current.saturating_add_signed(delta);
-        self.select_room(next.min(self.rooms.len().saturating_sub(1)));
+        // On parcourt la colonne telle qu'elle est affichée (filtre d'espace
+        // compris), pas la liste complète.
+        let visible = self.visible_rooms();
+        if visible.is_empty() {
+            return;
+        }
+        let next = match self.highlighted_room() {
+            Some(at) => at.saturating_add_signed(delta).min(visible.len() - 1),
+            None => 0,
+        };
+        if let Some(index) = self.rooms.iter().position(|r| *r == visible[next].id) {
+            self.select_room(index);
+        }
     }
 
     /// Fil affiché sous son message (déplié, ou onglet de ce fil).

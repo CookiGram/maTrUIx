@@ -2146,6 +2146,34 @@ mod tests_rooms {
     }
 
     #[test]
+    fn colonne_filtree_par_espace_surligne_et_clique_le_bon_salon() {
+        let mut app = app();
+        // Un espace qui ne contient que le deuxième salon de la liste.
+        let second = app.rooms[1].clone();
+        let mut engine = app.engine.clone();
+        engine.upsert_space(
+            engine::RoomId("!espace:fictif".into()),
+            "Espace",
+            vec![second.clone()],
+        );
+        app.engine = engine;
+        app.next_space();
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 30)).unwrap();
+        terminal.draw(|f| super::draw(f, &mut app)).unwrap();
+        // Un clic sur la seule ligne affichée choisit ce salon, surligné en tête.
+        let rooms = app.geometry.rooms_inner;
+        app.click(rooms.x + 8, rooms.y);
+        assert_eq!(*app.room_id(), second);
+        assert_eq!(app.highlighted_room(), Some(0));
+        // ↑↓ restent dans la colonne affichée.
+        app.move_room(1);
+        assert_eq!(*app.room_id(), second);
+        app.move_room(-1);
+        assert_eq!(*app.room_id(), second);
+    }
+
+    #[test]
     fn relire_et_reecrire_sans_rien_ecraser() {
         use crate::app::Assist;
         use std::sync::{Arc, Mutex};
