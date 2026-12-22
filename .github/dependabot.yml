@@ -1,0 +1,15 @@
+# Mises à jour des dépendances, regroupées, une fois par mois. Les alertes de
+# sécurité, elles, arrivent dès qu'une faille est publiée.
+version: 2
+updates:
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: monthly
+    groups:
+      rust:
+        patterns: ["*"]
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly

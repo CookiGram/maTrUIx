@@ -25,6 +25,7 @@ Client [Matrix](https://matrix.org) pour le terminal [Rex](https://terminaltrove
 - **Thèmes de couleurs** : six palettes au choix (`T`), dont Catppuccin, Tokyo Night, Nord, Gruvbox et Dracula (couleurs reprises de leurs palettes publiées, sous licence MIT).
 - **Historique** : remonter en haut de la conversation charge les messages plus anciens ; séparateurs de jours (« Hier », « Lundi 14 décembre »).
 - **Brouillons** partagés entre les fenêtres et gardés dans la base locale chiffrée : ils survivent à un redémarrage.
+- **Résiste aux coupures** : maTrUIx se reconnecte tout seul. Un message reste « en attente » jusqu’à l’accord du serveur et repart après une coupure, sans doublon ; si le serveur le refuse, tu peux le renvoyer ou l’abandonner.
 - **Invitations** : en tête de la liste (✉) ; Entrée accepte, `x` refuse.
 - **Réponses citées** : la citation (« ↪ Alice : … ») s’affiche au-dessus de la réponse ; `R` répond en citant.
 - **Appels et salons vidéo** : un appel en cours est signalé dans la liste (📞 et le nombre de participants) et dans le bandeau du salon, avec qui y est ; `C` (ou le clic droit sur le salon) le rejoint dans le navigateur, avec l’application d’appel du serveur réglée dans la configuration. Le client n’embarque ni audio ni vidéo, et n’utilise aucun service d’appel tiers par défaut.
@@ -90,7 +91,7 @@ Le script installe une version optimisée dans `~/.local/bin/matruix`, puis :
 | `S` | style de conversation suivant : cartes, bulles (les miennes à droite), flux aéré (gardé dans la configuration) |
 | `T` | thème suivant : Bleu nuit, Catppuccin Mocha, Tokyo Night, Nord, Gruvbox, Dracula (gardé dans la configuration) |
 | `V` | vérifier cet appareil : clé de récupération, ou Tab pour comparer des emoji avec Element |
-| `Entrée` | ouvrir la conversation ; déplier ou replier un fil |
+| `Entrée` | ouvrir la conversation ; déplier ou replier un fil ; renvoyer un message « non envoyé » |
 | `i` | écrire dans la conversation |
 | `r` | répondre dans le fil du message choisi |
 | `u` | ouvrir un lien du message choisi |
@@ -99,7 +100,7 @@ Le script installe une version optimisée dans `~/.local/bin/matruix`, puis :
 | `e` | modifier mon message choisi |
 | `Ctrl+R` / `Ctrl+E` | en écrivant : relire / réécrire le brouillon (Apple Intelligence, sur ce Mac) |
 | `a` | joindre un fichier (glissé ou chemin tapé ; vide : image du presse-papiers) |
-| `d` | enregistrer la pièce jointe choisie dans Téléchargements et l'ouvrir |
+| `d` | enregistrer la pièce jointe choisie dans Téléchargements et l'ouvrir (demande d'abord pour un type de fichier qui pourrait lancer un programme) |
 | `Suppr` | supprimer le message choisi (le mien ; celui d'un autre si je modère le salon) |
 | `n` | aller au prochain fil non lu ; `b` pour revenir |
 | `o` / `O` | ouvrir le salon / le fil dans un onglet Rex |

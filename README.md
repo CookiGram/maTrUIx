@@ -25,6 +25,7 @@ A [Matrix](https://matrix.org) client for the [Rex](https://terminaltrove.com/te
 - **Colour themes**: six palettes (`T`), including Catppuccin, Tokyo Night, Nord, Gruvbox and Dracula (colours taken from their published palettes, MIT licensed).
 - **History**: reaching the top of a conversation loads older messages; day separators (“Yesterday”, “Monday 14 December”).
 - **Drafts** shared between windows and kept in the encrypted local store: they survive a restart.
+- **Survives network cuts**: maTrUIx reconnects on its own. A message stays “pending” until the server accepts it and is sent again after a cut, without duplicates; if the server refuses it, you can resend or discard it.
 - **Invitations**: at the top of the list (✉); Enter accepts, `x` declines.
 - **Quoted replies**: the quote (“↪ Alice: …”) is shown above the reply; `R` replies with a quote.
 - **Calls and video rooms**: an ongoing call is shown in the list (📞 and the number of participants) and in the room banner, with who is in it; `C` (or right-clicking the room) joins it in the browser, using the server's call app set in the configuration. The client embeds no audio or video, and uses no third-party call service by default.
@@ -92,7 +93,7 @@ The interface is in French for now.
 | `S` | next conversation style: cards, bubbles (mine on the right), airy flow (saved in the configuration) |
 | `T` | next theme: Night blue, Catppuccin Mocha, Tokyo Night, Nord, Gruvbox, Dracula (saved in the configuration) |
 | `V` | verify this device: recovery key, or Tab to compare emoji with Element |
-| `Enter` | open the conversation; unfold or fold a thread |
+| `Enter` | open the conversation; unfold or fold a thread; resend a message marked “non envoyé” (not sent) |
 | `i` | write in the conversation |
 | `r` | reply in the selected message's thread |
 | `u` | open a link from the selected message |
@@ -101,7 +102,7 @@ The interface is in French for now.
 | `e` | edit my selected message |
 | `Ctrl+R` / `Ctrl+E` | while writing: proofread / rewrite the draft (Apple Intelligence, on this Mac) |
 | `a` | attach a file (dropped or typed path; empty: clipboard image) |
-| `d` | save the selected attachment to Downloads and open it |
+| `d` | save the selected attachment to Downloads and open it (asks first for file types that could run something) |
 | `Delete` | delete the selected message (mine; someone else's if I moderate the room) |
 | `n` | go to the next unread thread; `b` to come back |
 | `o` / `O` | open the room / the thread in a Rex tab |
