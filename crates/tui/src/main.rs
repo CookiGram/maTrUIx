@@ -9,6 +9,7 @@ mod cards;
 mod clipboard;
 mod dates;
 mod format;
+mod gif;
 mod notify;
 mod splash;
 mod theme;
@@ -21,8 +22,8 @@ use std::sync::mpsc;
 use engine::Target;
 use ratatui::DefaultTerminal;
 use ratatui::crossterm::event::{
-    self, DisableMouseCapture, EnableMouseCapture, Event, KeyCode, KeyEvent, KeyEventKind,
-    KeyModifiers, MouseButton, MouseEventKind,
+    self, DisableFocusChange, DisableMouseCapture, EnableFocusChange, EnableMouseCapture, Event,
+    KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEventKind,
 };
 use ratatui::crossterm::event::{
     KeyboardEnhancementFlags, PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
@@ -40,6 +41,8 @@ enum Wake {
     Engine(link::Incoming),
     /// Réponse du modèle embarqué (Relire / Réécrire).
     Assist(Result<String, String>),
+    /// Image suivante du GIF sélectionné.
+    Gif(gif::Frame),
 }
 
 /// Demande à macOS de lancer le moteur résident (scripts/install.sh). Faux s'il
@@ -132,7 +135,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // avant d'afficher le message, sinon le shell se remplit d'événements souris.
     let previous = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
-        let _ = execute!(stdout(), DisableMouseCapture, PopKeyboardEnhancementFlags);
+        let _ = execute!(
+            stdout(),
+            DisableMouseCapture,
+            DisableFocusChange,
+            PopKeyboardEnhancementFlags
+        );
         ratatui::restore();
         previous(info);
     }));
@@ -242,6 +250,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let _ = tx.send(Wake::Assist(polish::run(kind, &draft)));
         });
     }));
+    let gif_tx = wake_tx.clone();
+    app.gif_sink = Some(std::sync::Arc::new(move |frame| {
+        gif_tx.send(Wake::Gif(frame)).is_ok()
+    }));
     app.live = live;
     if let Some(config) = &settings {
         app.room_order = config.display.room_order;
@@ -261,7 +273,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     // Questions au terminal avant de lancer le fil qui lit les touches : ce fil
     // garderait la lecture et la question attendrait sa limite (2 s, écran figé).
-    execute!(stdout(), EnableMouseCapture)?;
+    execute!(stdout(), EnableMouseCapture, EnableFocusChange)?;
     // Protocole clavier de kitty (géré par Rex) : distingue Ctrl+O de Ctrl+Maj+O.
     let enhanced = matches!(supports_keyboard_enhancement(), Ok(true));
     if enhanced {
@@ -335,7 +347,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if enhanced {
         let _ = execute!(stdout(), PopKeyboardEnhancementFlags);
     }
-    let _ = execute!(stdout(), DisableMouseCapture);
+    let _ = execute!(stdout(), DisableMouseCapture, DisableFocusChange);
     ratatui::restore();
     result.map_err(Into::into)
 }
@@ -431,6 +443,9 @@ fn run(
             continue;
         }
         app.request_older();
+        if app.animate() {
+            continue;
+        }
         if app.quit {
             return Ok(());
         }
@@ -444,9 +459,15 @@ fn run(
                 app.assist_done(result);
                 continue;
             }
+            Ok(Wake::Gif(frame)) => {
+                app.gif_frame(frame);
+                continue;
+            }
             Err(_) => return Ok(()),
         };
         match event {
+            Event::FocusGained => app.active = true,
+            Event::FocusLost => app.active = false,
             Event::Key(key) if key.kind == KeyEventKind::Press => {
                 app.status.clear();
                 handle_key(app, key);

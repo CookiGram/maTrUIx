@@ -460,3 +460,51 @@ async fn sujet_refuse_puis_droits_changes() {
     assert_eq!(sent["users"]["@alice:exemple.org"], 50);
     assert_eq!(sent["users"]["@example:localhost"], 100);
 }
+
+#[tokio::test]
+async fn l_original_d_un_gif_est_telecharge_a_la_demande() {
+    let gif = |id: &str, size: u64| {
+        json!({
+            "type": "m.room.message", "event_id": id, "sender": "@alice:exemple.org",
+            "origin_server_ts": 100,
+            "content": {"msgtype": "m.image", "body": "chat", "url": "mxc://localhost/chat",
+                "info": {"mimetype": "image/gif", "size": size}},
+        })
+    };
+    let mut first = json!({"next_batch": "s1", "rooms": {"join": {}}});
+    first["rooms"]["join"][ROOM] = json!({
+        "timeline": {"events": [gif("$essai-gif", 9), gif("$essai-lourd", 90_000_000)], "limited": false},
+    });
+    let server = MatrixMockServer::new().await;
+    route(&server, "GET", "/sync$", vec![ok(first)], quiet()).await;
+    let bytes = ResponseTemplate::new(200).set_body_raw(b"GIF89a...".to_vec(), "image/gif");
+    route(&server, "GET", "/download/localhost/chat", vec![], bytes).await;
+    let s = Session::open(&server).await;
+    let find = |e: &Engine, id: &str| {
+        let message = e.room(&room())?.find(&EventId(id.into()))?;
+        message.attachment.clone()
+    };
+    s.until("GIF reçus", |e| {
+        find(e, "$essai-gif").is_some_and(|a| a.animated && a.animation.is_none())
+            && find(e, "$essai-lourd").is_some()
+    })
+    .await;
+    let animate = |id: &str| Command::Animate {
+        room: room(),
+        message: EventId(id.into()),
+    };
+    s.act(animate("$essai-lourd"));
+    s.until("trop lourd", |e| e.notice().contains("trop lourd"))
+        .await;
+    s.act(animate("$essai-gif"));
+    s.until("original téléchargé", |e| {
+        find(e, "$essai-gif").is_some_and(|a| a.animation.is_some())
+    })
+    .await;
+    let path = find(&s.engine.lock().unwrap(), "$essai-gif")
+        .unwrap()
+        .animation
+        .unwrap();
+    assert_eq!(std::fs::read(&path).unwrap(), b"GIF89a...");
+    let _ = std::fs::remove_file(path);
+}

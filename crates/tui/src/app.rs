@@ -9,6 +9,7 @@ use link::{Action, Client, Host, Incoming, Update};
 use ratatui::layout::Rect;
 
 use crate::avatars::Avatars;
+use crate::gif::{self, Player};
 
 /// Style d'affichage de la conversation, au choix de l'utilisateur.
 /// Seul « cartes » existe pour l'instant ; bulles et flux aéré viendront ensuite.
@@ -129,6 +130,8 @@ pub struct RoomUi {
 /// Géométrie du dernier affichage, pour la souris et le marquage « lu ».
 #[derive(Debug, Default)]
 pub struct Geometry {
+    /// Aperçus d'images affichés : fichier et place en cellules.
+    pub images: Vec<(String, (u16, u16))>,
     pub rooms_inner: Rect,
     /// Premier salon affiché dans la colonne des conversations.
     pub rooms_scroll: usize,
@@ -354,6 +357,15 @@ pub struct App {
     pub quit: bool,
     pub geometry: Geometry,
     pub avatars: Avatars,
+    /// La fenêtre a le focus du terminal (un GIF ne s'anime pas derrière).
+    pub active: bool,
+    /// GIF en cours d'animation.
+    pub player: Option<Player>,
+    /// Où le lecteur envoie ses images ; absent : pas d'animation.
+    pub gif_sink: Option<gif::Sink>,
+    /// GIF dont l'original a été demandé pour la sélection en cours.
+    gif_asked: Option<EventId>,
+    gif_serial: u64,
     pub style: TimelineStyle,
 }
 
@@ -395,6 +407,11 @@ impl App {
             help: false,
             dialog: None,
             avatars,
+            active: true,
+            player: None,
+            gif_sink: None,
+            gif_asked: None,
+            gif_serial: 0,
             style: TimelineStyle::default(),
         };
         app.rooms = app.room_summaries().into_iter().map(|r| r.id).collect();
@@ -514,6 +531,82 @@ impl App {
         } else {
             self.members = None;
             self.dialog = Some(Dialog::Level { user, level });
+        }
+    }
+
+    /// À appeler après chaque affichage : anime le GIF sélectionné s'il est
+    /// visible et la fenêtre active, sinon l'arrête. Vrai s'il faut redessiner.
+    pub fn animate(&mut self) -> bool {
+        let wanted = self.wanted_gif();
+        if let Some(player) = &self.player {
+            if wanted.as_ref().is_some_and(|(_, a, place)| {
+                a.preview.as_ref() == Some(&player.preview) && *place == player.area
+            }) {
+                return false;
+            }
+            let shown = player.frame.is_some();
+            self.player = None;
+            return shown || wanted.is_some();
+        }
+        let Some((id, attachment, area)) = wanted else {
+            self.gif_asked = None;
+            return false;
+        };
+        let (Some(preview), Some((font, compress)), Some(sink)) = (
+            attachment.preview,
+            self.avatars.animation(),
+            self.gif_sink.clone(),
+        ) else {
+            return false;
+        };
+        match attachment.animation {
+            Some(file) => {
+                let Some(cells) = self.avatars.preview_size(&preview, area) else {
+                    return false;
+                };
+                self.gif_serial += 1;
+                self.player = Some(Player::start(
+                    self.gif_serial,
+                    file.into(),
+                    preview,
+                    area,
+                    cells,
+                    font,
+                    compress,
+                    sink,
+                ));
+            }
+            None if self.gif_asked.as_ref() != Some(&id) => {
+                self.gif_asked = Some(id.clone());
+                let room = self.room_id().clone();
+                self.act(Action::Engine(Command::Animate { room, message: id }));
+            }
+            None => {}
+        }
+        false
+    }
+
+    /// Le GIF du message sélectionné, avec la taille de sa place à l'écran.
+    fn wanted_gif(&self) -> Option<(EventId, engine::Attachment, (u16, u16))> {
+        if !self.active || self.focus != Focus::Timeline {
+            return None;
+        }
+        let (id, _) = self.selected_target()?;
+        let message = self.engine.room(self.room_id())?.find(&id)?;
+        let attachment = message.attachment.clone().filter(|a| a.animated)?;
+        let preview = attachment.preview.as_ref()?;
+        let (_, place) = self
+            .geometry
+            .images
+            .iter()
+            .find(|(path, _)| path == preview)?;
+        let place = *place;
+        Some((id, attachment, place))
+    }
+
+    pub fn gif_frame(&mut self, frame: gif::Frame) {
+        if let Some(player) = self.player.as_mut().filter(|p| p.id == frame.player) {
+            player.receive(frame.image);
         }
     }
 
@@ -1173,7 +1266,6 @@ impl App {
         }
     }
 
-    /// Avance d'un cran à la fois, en passant par les réponses des fils dépliés.
     /// Fixe la première réponse affichée de chaque fil déplié (à appeler avant
     /// chaque affichage). Un long fil s'ouvre sur ses dernières réponses, et au
     /// moins sur la première non lue ; ce début ne bouge plus ensuite, même
@@ -1254,6 +1346,7 @@ impl App {
         ui.follow = true;
     }
 
+    /// Avance d'un cran à la fois, en passant par les réponses des fils dépliés.
     pub fn move_selection(&mut self, delta: isize) {
         let len = self.main_len();
         if len == 0 {

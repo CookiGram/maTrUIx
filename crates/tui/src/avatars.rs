@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use engine::{RoomId, UserId};
 use ratatui::Frame;
 use ratatui::layout::{Rect, Size};
-use ratatui_image::picker::Picker;
+use ratatui_image::picker::{Capability, Picker, ProtocolType};
 use ratatui_image::protocol::Protocol;
 use ratatui_image::{Image, Resize};
 
@@ -133,8 +133,6 @@ impl Avatars {
         false
     }
 
-    /// Vignette du serveur : rognée en carré, découpée en rond (personne) ou en
-    /// carré arrondi (salon), comme les avatars de la maquette.
     /// Aperçu d'image (pièce jointe), mis à l'échelle dans `area`.
     pub fn render_preview(&self, frame: &mut Frame, path: &str, area: Rect) {
         let mut previews = self.previews.borrow_mut();
@@ -157,6 +155,28 @@ impl Avatars {
         }
     }
 
+    /// Taille réelle en cellules d'un aperçu déjà affiché.
+    pub fn preview_size(&self, path: &str, area: (u16, u16)) -> Option<Size> {
+        let previews = self.previews.borrow();
+        let shown = previews.get(&(path.to_owned(), area.0, area.1))?;
+        shown.as_ref().map(Protocol::size)
+    }
+
+    /// Taille d'une cellule en pixels, et transmission compressée ou non ;
+    /// `None` si le terminal n'affiche pas les images kitty (pas d'animation).
+    pub fn animation(&self) -> Option<((u16, u16), bool)> {
+        let picker = self.picker.as_ref()?;
+        let font = picker.font_size();
+        (picker.protocol_type() == ProtocolType::Kitty).then(|| {
+            let compress = picker
+                .capabilities()
+                .contains(&Capability::KittyCompression);
+            ((font.width, font.height), compress)
+        })
+    }
+
+    /// Vignette du serveur : rognée en carré, découpée en rond (personne) ou en
+    /// carré arrondi (salon), comme les avatars de la maquette.
     fn prepare_file(&self, file: &str, round: bool, size: AvatarSize) -> Option<Protocol> {
         let picker = self.picker.as_ref()?;
         // Fichier du cache sans extension : format reconnu au contenu.

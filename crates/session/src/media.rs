@@ -57,10 +57,14 @@ pub(crate) fn cache_dir() -> Result<PathBuf, String> {
 }
 
 pub(crate) fn cache_subdir(name: &str) -> Result<PathBuf, String> {
-    let home = std::env::var_os("HOME").ok_or("HOME absent")?;
-    let dir = PathBuf::from(home)
-        .join("Library/Caches/matrix-terminal-client")
-        .join(name);
+    // Les tests n'écrivent pas dans le vrai cache.
+    let base = if cfg!(test) {
+        std::env::temp_dir().join("mx-cache-essai")
+    } else {
+        let home = std::env::var_os("HOME").ok_or("HOME absent")?;
+        PathBuf::from(home).join("Library/Caches/matrix-terminal-client")
+    };
+    let dir = base.join(name);
     create_private_dir(&dir)?;
     Ok(dir)
 }
@@ -119,6 +123,43 @@ pub(crate) fn fetch_preview(
         let path = path.to_string_lossy().into_owned();
         apply(Box::new(move |e| e.set_preview(&room, &id, &path)));
     });
+}
+
+/// Taille maximale d'un GIF téléchargé pour être animé.
+const MAX_GIF: u64 = 20 * 1024 * 1024;
+
+/// Télécharge l'original d'un GIF, à côté des aperçus (mêmes droits, même purge).
+pub(crate) async fn fetch_animation(
+    client: Client,
+    room: RoomId,
+    id: EventId,
+    attachment: engine::Attachment,
+    apply: Apply,
+) -> Result<(), String> {
+    let too_big = || format!("{} est trop lourd pour être animé.", attachment.name);
+    if attachment.size.is_some_and(|size| size > MAX_GIF) {
+        return Err(too_big());
+    }
+    let path = cache_subdir("previews")?.join(format!("{}-gif", safe_name(&id.0)));
+    if !path.exists() {
+        let source = serde_json::from_str(&attachment.source).map_err(|e| e.to_string())?;
+        let request = MediaRequestParameters {
+            source,
+            format: MediaFormat::File,
+        };
+        let bytes = client
+            .media()
+            .get_media_content(&request, false)
+            .await
+            .map_err(|e| format!("GIF non téléchargé : {e}"))?;
+        if bytes.len() as u64 > MAX_GIF {
+            return Err(too_big());
+        }
+        write_private(&path, &bytes).map_err(|e| e.to_string())?;
+    }
+    let path = path.to_string_lossy().into_owned();
+    apply(Box::new(move |e| e.set_animation(&room, &id, &path)));
+    Ok(())
 }
 
 pub(crate) fn safe_name(text: &str) -> String {

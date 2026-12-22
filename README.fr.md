@@ -113,6 +113,8 @@ Le script installe une version optimisée dans `~/.local/bin/matruix`, puis :
 
 Un long fil s’ouvre sur ses dernières réponses (et toutes les non lues) : clique « voir les réponses précédentes », ou remonte avec `↑`, pour lire le début.
 
+Un GIF s’anime quand son message est choisi et la fenêtre active, 30 secondes au plus ; sinon il reste une image fixe.
+
 La souris fonctionne aussi : clic pour choisir, clic sur un lien pour l’ouvrir dans le navigateur, molette pour faire défiler, **clic droit** pour le menu de ce qui est dessous. Sur un message : déplier le fil, répondre, citer, réagir, copier, ouvrir le lien ou la pièce jointe, fil dans un onglet, modifier ou supprimer selon les droits. Sur un salon : ouvrir, onglet Rex, membres, couper les alertes, ou répondre à une invitation.
 
 ## Données locales
@@ -123,6 +125,7 @@ Les données locales gardent le nom d’origine du projet (`matrix-terminal-clie
 - **Session et clé de la base locale** : dans le Trousseau macOS (service `matrix-terminal-client`).
 - **Base du SDK Matrix**, chiffrée : `~/Library/Application Support/matrix-terminal-client/store`.
 - **Vignettes des avatars** : `~/Library/Caches/matrix-terminal-client/avatars`.
+- **Aperçus d’images et GIF** : `~/Library/Caches/matrix-terminal-client/previews`, effacés après 30 jours et à la fin de la session.
 
 Pour les appels, indique l’application d’appel Web de ton serveur dans la configuration ; `{room}` est remplacé par l’identifiant du salon :
 

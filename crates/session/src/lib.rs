@@ -393,6 +393,27 @@ async fn serve(
                         recovering(Box::new(move |engine| engine.set_notice(&text)));
                     }
                 }
+                Command::Animate { room, message } => {
+                    let (tx, rx) = tokio::sync::oneshot::channel();
+                    let (at, id) = (room.clone(), message.clone());
+                    recovering(Box::new(move |e| {
+                        let found = e.room(&at).and_then(|r| r.find(&id));
+                        let _ = tx.send(found.and_then(|m| m.attachment.clone()));
+                    }));
+                    let (client, apply) = (sender.clone(), Arc::clone(&recovering));
+                    // À part : un gros GIF ne retarde pas les autres actions.
+                    tokio::spawn(async move {
+                        let Ok(Some(attachment)) = rx.await else {
+                            return;
+                        };
+                        let shown = Arc::clone(&apply);
+                        if let Err(e) =
+                            fetch_animation(client, room, message, attachment, apply).await
+                        {
+                            warn(&shown, e);
+                        }
+                    });
+                }
                 Command::LoadMembers { room } => {
                     let Some(room) = joined(&sender, &room) else {
                         continue;

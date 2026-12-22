@@ -110,6 +110,8 @@ impl Attachment {
             height: None,
             source: String::new(),
             preview: (kind == AttachmentKind::Image).then(|| path.to_owned()),
+            animated: is_gif(&name),
+            animation: is_gif(&name).then(|| path.to_owned()),
             name,
         }
     }
@@ -127,6 +129,17 @@ pub struct Attachment {
     pub source: String,
     /// Aperçu téléchargé (chemin local), une fois disponible.
     pub preview: Option<String>,
+    /// GIF : peut s'animer quand le message est sélectionné.
+    #[serde(default)]
+    pub animated: bool,
+    /// Fichier d'origine du GIF (chemin local), téléchargé à la demande :
+    /// l'aperçu du serveur est une image fixe.
+    #[serde(default)]
+    pub animation: Option<String>,
+}
+
+pub fn is_gif(name: &str) -> bool {
+    name.to_lowercase().ends_with(".gif")
 }
 
 /// Une réaction (un emoji) et ceux qui l'ont mise, avec l'événement de chacun
@@ -539,6 +552,11 @@ pub enum Command {
         user: UserId,
         level: i64,
     },
+    /// Télécharger l'original d'un GIF pour l'animer.
+    Animate {
+        room: RoomId,
+        message: EventId,
+    },
     /// Renvoyer un de mes messages en échec.
     Resend {
         room: RoomId,
@@ -805,7 +823,9 @@ impl Engine {
                 Ok(())
             }
             Command::MarkRead { target, up_to } => self.mark_read(target, up_to),
-            Command::Recover { .. } | Command::LoadMembers { .. } => Ok(()),
+            Command::Recover { .. } | Command::LoadMembers { .. } | Command::Animate { .. } => {
+                Ok(())
+            }
             Command::SetTopic { room, topic } => {
                 self.room_mut(room)?.topic = topic.clone();
                 self.revision += 1;
@@ -1184,6 +1204,18 @@ impl Engine {
             && attachment.preview.as_deref() != Some(path)
         {
             attachment.preview = Some(path.to_owned());
+            self.revision += 1;
+        }
+    }
+
+    /// Original d'un GIF téléchargé.
+    pub fn set_animation(&mut self, room: &RoomId, id: &EventId, path: &str) {
+        if let Ok(room) = self.room_mut(room)
+            && let Some(message) = room.find_mut(id)
+            && let Some(attachment) = &mut message.attachment
+            && attachment.animation.as_deref() != Some(path)
+        {
+            attachment.animation = Some(path.to_owned());
             self.revision += 1;
         }
     }

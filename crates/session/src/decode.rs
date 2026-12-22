@@ -231,6 +231,13 @@ pub(crate) fn attachment_of(msgtype: &MessageType) -> Option<(Attachment, Option
         Some(f) if f != body => (f.clone(), Some(body.clone())),
         _ => (body.clone(), None),
     };
+    let animated = match msgtype {
+        MessageType::Image(c) => match c.info.as_deref().and_then(|i| i.mimetype.as_deref()) {
+            Some(mime) => mime == "image/gif",
+            None => engine::is_gif(&name),
+        },
+        _ => false,
+    };
     Some((
         Attachment {
             kind,
@@ -240,6 +247,8 @@ pub(crate) fn attachment_of(msgtype: &MessageType) -> Option<(Attachment, Option
             height,
             source: serde_json::to_string(source).ok()?,
             preview: None,
+            animated,
+            animation: None,
         },
         caption,
     ))

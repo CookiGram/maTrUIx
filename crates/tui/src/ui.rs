@@ -1597,6 +1597,7 @@ fn draw_main(frame: &mut Frame, app: &mut App) {
         }
     }
     // Aperçus d'images entièrement visibles seulement (comme les avatars).
+    app.geometry.images.clear();
     for slot in &t.images {
         if slot.line >= scroll && slot.line + usize::from(slot.height) <= scroll + height {
             let area = Rect::new(
@@ -1607,7 +1608,18 @@ fn draw_main(frame: &mut Frame, app: &mut App) {
             )
             .intersection(inner);
             if !area.is_empty() {
-                app.avatars.render_preview(frame, &slot.path, area);
+                let place = (area.width, area.height);
+                app.geometry.images.push((slot.path.clone(), place));
+                // GIF en cours d'animation : son image du moment.
+                let playing = app
+                    .player
+                    .as_ref()
+                    .filter(|p| p.preview == slot.path && p.area == place)
+                    .and_then(|p| p.frame.as_ref());
+                match playing {
+                    Some(image) => frame.render_widget(ratatui_image::Image::new(image), area),
+                    None => app.avatars.render_preview(frame, &slot.path, area),
+                }
             }
         }
     }
@@ -2385,6 +2397,53 @@ mod tests_rooms {
         app.set_all_threads_open(true);
         screen(&mut app);
         assert!(start(&app) > 30);
+    }
+
+    #[test]
+    fn un_gif_ne_s_anime_que_selectionne_visible_et_fenetre_active() {
+        use crate::app::Focus;
+        let file = crate::gif::tests::sample("vue", 3);
+        let mut picker = ratatui_image::picker::Picker::halfblocks();
+        picker.set_protocol_type(ratatui_image::picker::ProtocolType::Kitty);
+        let mut app = app();
+        app.avatars = crate::avatars::Avatars::load(&picker);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let tx = std::sync::Mutex::new(tx);
+        app.gif_sink = Some(std::sync::Arc::new(move |f| {
+            tx.lock().unwrap().send(f).is_ok()
+        }));
+        let room = app.room_id().clone();
+        let target = engine::Target::Room(room.clone());
+        app.engine
+            .send_file(&target, &file.to_string_lossy())
+            .unwrap();
+        app.select_edge(true);
+        // Liste des salons active : rien.
+        app.focus = Focus::Rooms;
+        screen(&mut app);
+        assert!(!app.animate() && app.player.is_none());
+        app.focus = Focus::Timeline;
+        screen(&mut app);
+        app.animate();
+        let first = app.player.as_ref().expect("animation lancée").id;
+        let frame = rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+        app.gif_frame(frame);
+        assert!(app.player.as_ref().unwrap().frame.is_some());
+        screen(&mut app);
+        assert!(!app.animate());
+        assert_eq!(app.player.as_ref().unwrap().id, first, "même animation");
+        // Fenêtre quittée : image fixe, à redessiner ; retour : elle repart.
+        app.active = false;
+        assert!(app.animate() && app.player.is_none());
+        app.active = true;
+        app.animate();
+        assert_ne!(app.player.as_ref().unwrap().id, first);
+        // Autre message choisi : arrêt.
+        app.move_selection(-1);
+        screen(&mut app);
+        app.animate();
+        assert!(app.player.is_none());
+        let _ = std::fs::remove_file(file);
     }
 
     #[test]

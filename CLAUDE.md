@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## État du dépôt
 
-Le cahier des charges `CAHIER-DES-CHARGES.md` (v0.3) est **validé depuis le 2026-12-19** et reste la source de vérité ; le relire avant toute proposition. Pile retenue : Rust, matrix-rust-sdk, ratatui (+ ratatui-image). La V1 est utilisable au quotidien ; restent `/admin` en lecture, les GIF animés et les appels. La maquette fictive (`--demo`) sert aux essais et aux démonstrations.
+Le cahier des charges `CAHIER-DES-CHARGES.md` (v0.3) est **validé depuis le 2026-12-19** et reste la source de vérité ; le relire avant toute proposition. Pile retenue : Rust, matrix-rust-sdk, ratatui (+ ratatui-image). La V1 est utilisable au quotidien ; restent `/admin` en lecture (compte de test à créer par sysops) et les appels (Element Web à installer). La maquette fictive (`--demo`) sert aux essais et aux démonstrations.
 
 **Règles** : aucun changement du serveur Matrix sans décision explicite. Le compte de production est utilisé au quotidien depuis le 2026-12-21 (connexion MAS, chiffrement et récupération validés), sans `/admin`. Les essais se font sur la maquette (`--demo`, configuration et socket isolées) : l'utilisateur a autorisé le 2026-12-22 les essais sur son vrai compte, à limiter à son salon de test ; ne rien envoyer, supprimer, couper ou créer ailleurs. Les pannes se simulent sur le faux serveur des tests, jamais en coupant son réseau. Commits directement sur `main` tant que l'utilisateur est seul contributeur ; passer aux branches et pull requests si d'autres contributeurs arrivent.
 
@@ -66,6 +66,7 @@ R="$REX_BIN_DIR/rex"
 - Onglet ouvert avec `--open` (`App::pinned`) : la conversation seule en plein écran, sans liste des salons ; pour un fil, le message parent et son fil seulement. `m` revient à la fenêtre principale, qui note son bloc Rex (`REX_BLOCK`) dans `main-block` à côté de la socket ; à défaut, une fenêtre `mx:main` est ouverte.
 - `splash.rs` : écran d'ouverture de la fenêtre principale. Le cochon s'affiche dès le lancement, la connexion au moteur et les images se préparent derrière, puis une pluie à la Matrix l'efface en révélant l'interface déjà dessinée (~1 s, toute touche l'écourte). Seule animation, donc seule exception à la règle « pas de minuterie ».
 - Démarrage : toute question au terminal (protocole d'image, protocole clavier) se pose **avant** de lancer le fil qui lit les touches ; sinon ce fil garde la lecture et la question attend 2 s, écran figé.
+- `gif.rs` : GIF du message sélectionné, visible et fenêtre active (`FocusGained`/`FocusLost`), 30 s au plus. Un fil (`Player`) décode, règle le rythme et envoie chaque image par `Wake::Gif` : la boucle reste sans minuterie. Même numéro d'image kitty à chaque fois, donc mémoire constante dans le terminal. `App::animate` après chaque rendu ; original téléchargé à la demande (`Command::Animate`, 20 Mo au plus), l'aperçu du serveur étant fixe.
 - Boucle de `main.rs` : touches et souris (fil dédié) et états du moteur arrivent sur un même canal ; toujours aucune minuterie.
 
 ## Produit visé (résumé)

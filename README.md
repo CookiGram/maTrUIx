@@ -115,6 +115,8 @@ The interface is in French for now.
 
 A long thread opens on its latest replies (and every unread one): click “voir les réponses précédentes” (see earlier replies), or move up with `↑`, to read the beginning.
 
+A GIF plays when its message is selected and the window is active, for 30 seconds at most; otherwise it stays a still image.
+
 The mouse works too: click to select, click a link to open it in the browser, wheel to scroll, **right-click** for a menu of what is underneath. On a message: unfold the thread, reply, quote, react, copy, open the link or attachment, thread in a tab, edit or delete depending on your rights. On a room: open, Rex tab, members, mute alerts, or answer an invitation.
 
 ## Local data
@@ -125,6 +127,7 @@ Local data keeps the project's original name (`matrix-terminal-client`), so an e
 - **Session and local store key**: in the macOS Keychain (service `matrix-terminal-client`).
 - **Matrix SDK store**, encrypted: `~/Library/Application Support/matrix-terminal-client/store`.
 - **Avatar thumbnails**: `~/Library/Caches/matrix-terminal-client/avatars`.
+- **Image previews and GIFs**: `~/Library/Caches/matrix-terminal-client/previews`, deleted after 30 days and when the session ends.
 
 For calls, set your server's web call app in the configuration; `{room}` is replaced by the room ID:
 
