@@ -85,7 +85,9 @@ pub fn build(app: &App, room: &Room, ui: &RoomUi, width: usize) -> Timeline {
             );
         }
         let previous = i.checked_sub(1).map(|p| &main[p]);
+        // Un message refusé garde son en-tête : c'est là que l'échec s'affiche.
         let continuation = Some(i) != first_unread
+            && !message.failed
             && previous.is_some_and(|p| {
                 p.sender == message.sender
                     && message.minute.saturating_sub(p.minute) <= 5
@@ -378,16 +380,34 @@ fn header(
             Style::new().fg(theme::unread()).bg(bg),
         ));
     }
-    let time = if message.edited {
+    let time = if let Some(state) = delivery(message) {
+        state.to_owned()
+    } else if message.edited {
         format!("modifié · {}", message.time_label())
     } else {
         message.time_label()
     };
+    let time_color = if message.failed {
+        theme::mention()
+    } else {
+        theme::dim()
+    };
     let used = Line::from(spans.clone()).width();
     let pad = width.saturating_sub(used + time.chars().count()).max(1);
     spans.push(Span::styled(" ".repeat(pad), Style::new().bg(bg)));
-    spans.push(Span::styled(time, Style::new().fg(theme::dim()).bg(bg)));
+    spans.push(Span::styled(time, Style::new().fg(time_color).bg(bg)));
     spans
+}
+
+/// État d'un de mes messages que le serveur n'a pas encore accepté.
+pub fn delivery(message: &engine::Message) -> Option<&'static str> {
+    if message.failed {
+        Some("non envoyé · Entrée : renvoyer")
+    } else if message.pending {
+        Some("en attente…")
+    } else {
+        None
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -516,8 +536,17 @@ fn thread_section(
                 .add_modifier(Modifier::BOLD),
         ));
         head.push(Span::styled(
-            format!("  {}", reply.time_label()),
-            Style::new().fg(theme::dim()).bg(bg),
+            match delivery(reply) {
+                Some(state) => format!("  {state}"),
+                None => format!("  {}", reply.time_label()),
+            },
+            Style::new()
+                .fg(if reply.failed {
+                    theme::mention()
+                } else {
+                    theme::dim()
+                })
+                .bg(bg),
         ));
         if reply.edited {
             head.push(Span::styled(

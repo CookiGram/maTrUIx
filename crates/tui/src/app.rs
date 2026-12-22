@@ -151,6 +151,8 @@ pub struct LinkSpot {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MenuAction {
     ToggleThread,
+    Resend,
+    Discard,
     ReplyThread,
     Quote,
     React,
@@ -1206,6 +1208,34 @@ impl App {
         }
     }
 
+    /// Le message choisi a-t-il été refusé par le serveur ?
+    pub fn selected_failed(&self) -> bool {
+        self.selected_target().is_some_and(|(target, _)| {
+            self.engine
+                .room(self.room_id())
+                .and_then(|r| r.find(&target))
+                .is_some_and(|m| m.failed)
+        })
+    }
+
+    /// Entrée sur un message non envoyé : nouvel essai.
+    pub fn resend(&mut self) {
+        if let Some((message, _)) = self.selected_target() {
+            let room = self.room_id().clone();
+            self.act(Action::Engine(Command::Resend { room, message }));
+        }
+    }
+
+    /// Suppr sur un message non envoyé : il disparaît d'ici, et n'est jamais
+    /// parti.
+    pub fn discard(&mut self) {
+        if let Some((message, _)) = self.selected_target() {
+            let room = self.room_id().clone();
+            self.act(Action::Engine(Command::Discard { room, message }));
+            self.status = "Message abandonné.".into();
+        }
+    }
+
     /// `e` : modifier mon message choisi (texte prérempli).
     pub fn start_edit(&mut self) {
         let Some((target, _)) = self.selected_target() else {
@@ -1223,8 +1253,8 @@ impl App {
             self.status = "On ne peut modifier que ses propres messages.".into();
         } else if message.redacted {
             self.status = "Message supprimé : rien à modifier.".into();
-        } else if message.pending {
-            self.status = "Message en cours d'envoi : réessaie dans un instant.".into();
+        } else if message.pending || message.failed {
+            self.status = "Ce message n'est pas encore envoyé.".into();
         } else {
             self.dialog = Some(Dialog::Edit {
                 text: message.body.clone(),
@@ -1245,7 +1275,11 @@ impl App {
         let Some(message) = room.find(&target) else {
             return;
         };
-        if message.redacted {
+        if message.failed {
+            self.discard();
+        } else if message.pending {
+            self.status = "Message en cours d'envoi : réessaie dans un instant.".into();
+        } else if message.redacted {
             self.status = "Message déjà supprimé.".into();
         } else if message.sender != me && !room.moderator {
             self.status =
@@ -1555,7 +1589,6 @@ impl App {
             },
         };
         self.act(Action::Engine(command));
-        self.status = "Envoyé.".into();
         if let Target::Room(_) = target {
             self.composer = None;
             self.select_edge(true);
@@ -1864,6 +1897,15 @@ impl App {
         };
         let mine = message.sender == *self.engine.me();
         let mut items = Vec::new();
+        // Jamais envoyé : rien d'autre à en faire que le renvoyer ou l'abandonner.
+        if message.failed {
+            items.push(("Renvoyer".into(), MenuAction::Resend));
+            if !message.body.is_empty() {
+                items.push(("Copier le texte".into(), MenuAction::Copy));
+            }
+            items.push(("Abandonner ce message".into(), MenuAction::Discard));
+            return items;
+        }
         let thread_root = root.clone().unwrap_or_else(|| target.clone());
         if root.is_none() && !room.thread(&target).is_empty() {
             let open = self.room_ui().expanded.contains(&target);
@@ -1920,6 +1962,8 @@ impl App {
         };
         match action {
             MenuAction::ToggleThread => self.toggle_thread(),
+            MenuAction::Resend => self.resend(),
+            MenuAction::Discard => self.discard(),
             MenuAction::ReplyThread => self.start_reply(),
             MenuAction::Quote => self.start_quote(),
             MenuAction::React => self.start_react(),

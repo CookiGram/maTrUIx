@@ -1801,6 +1801,51 @@ mod tests_rooms {
     }
 
     #[test]
+    fn un_message_refuse_se_voit_et_s_abandonne() {
+        for style in ["cartes", "bulles", "flux"] {
+            let mut app = app();
+            app.style = crate::app::TimelineStyle::from_id(style);
+            let room = app.room_id().clone();
+            let before = app.engine.room(&room).unwrap().main().len();
+            let mut last = None;
+            // Deux messages à la suite : le second est groupé sous le premier.
+            for body in ["un", "deux"] {
+                last = app
+                    .engine
+                    .submit(&engine::Command::Send {
+                        target: engine::Target::Room(room.clone()),
+                        body: body.into(),
+                    })
+                    .unwrap();
+            }
+            app.engine.mark_failed(&room, &last.unwrap());
+            app.focus = crate::app::Focus::Timeline;
+            app.select_edge(true);
+            let mut terminal =
+                ratatui::Terminal::new(ratatui::backend::TestBackend::new(120, 40)).unwrap();
+            terminal.draw(|f| super::draw(f, &mut app)).unwrap();
+            let screen = terminal.backend().to_string();
+            assert!(screen.contains("non envoyé · Entrée"), "{style}\n{screen}");
+            assert!(app.selected_failed());
+            app.engine
+                .apply(&engine::Command::Discard {
+                    room: room.clone(),
+                    message: app
+                        .engine
+                        .room(&room)
+                        .unwrap()
+                        .main()
+                        .last()
+                        .unwrap()
+                        .id
+                        .clone(),
+                })
+                .unwrap();
+            assert_eq!(app.engine.room(&room).unwrap().main().len(), before + 1);
+        }
+    }
+
+    #[test]
     fn reagir_puis_retirer() {
         let mut app = app();
         app.start_react();
@@ -2042,6 +2087,7 @@ mod tests_rooms {
             body: format!("ancien {n}"),
             minute: 0,
             pending: false,
+            failed: false,
             stamp: 1_000_000 + n as u64,
             edited: false,
             redacted: false,

@@ -71,8 +71,9 @@ pub fn main_block_file() -> PathBuf {
     socket_path().with_file_name("main-block")
 }
 
-/// Commandes transmises au serveur Matrix (mode réel).
-pub type Outbox = Box<dyn Fn(&Command) + Send>;
+/// Commandes transmises au serveur Matrix (mode réel), avec l'identifiant local
+/// du message affiché quand c'est un envoi.
+pub type Outbox = Box<dyn Fn(&Command, Option<&EventId>) + Send>;
 
 /// État du moteur partagé : fictif (démo) ou relié à un vrai serveur.
 pub struct Host {
@@ -111,9 +112,9 @@ impl Host {
         match action {
             Action::Engine(command) => {
                 // Appliqué tout de suite (écho local), puis transmis au serveur.
-                let ok = self.engine.apply(command).is_ok();
-                if ok && let Some(outbox) = &self.outbox {
-                    outbox(command);
+                let done = self.engine.submit(command);
+                if let (Ok(local), Some(outbox)) = (done, &self.outbox) {
+                    outbox(command, local.as_ref());
                 }
             }
             Action::DemoLateReply => {
@@ -195,7 +196,7 @@ pub fn serve_with(
     let shared = Arc::new(Mutex::new(Shared {
         host: Host::live(
             Engine::new(engine::UserId(String::new()), ""),
-            Box::new(|_| {}),
+            Box::new(|_, _| {}),
         ),
         peers: HashMap::new(),
         next_peer: 0,

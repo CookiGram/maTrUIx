@@ -9,10 +9,17 @@
 //!
 //! Rien n'est journalisé : ni jeton, ni contenu de message.
 
+mod delivery;
+#[cfg(test)]
+mod reliability_tests;
+
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use config::Config;
+use delivery::{Fault, Job, Ledger, MAX_WAIT, SendError, deliver, fault, is_local};
 use engine::{
     Attachment, AttachmentKind, Command, Encryption, Engine, EventId, Message, RoomId, Target,
     UserId, Verify,
@@ -41,8 +48,6 @@ use matrix_sdk::ruma::events::key::verification::request::ToDeviceKeyVerificatio
 use matrix_sdk::ruma::events::reaction::ReactionEventContent;
 use matrix_sdk::ruma::events::receipt::{ReceiptThread, ReceiptType};
 use matrix_sdk::ruma::events::relation::Annotation;
-use matrix_sdk::ruma::events::relation::Reply as ReplyRelation;
-use matrix_sdk::ruma::events::relation::Thread;
 use matrix_sdk::ruma::events::room::MediaSource;
 use matrix_sdk::ruma::events::room::encrypted::Relation as EncryptedRelation;
 use matrix_sdk::ruma::events::room::message::{
@@ -55,12 +60,13 @@ use matrix_sdk::ruma::events::{
     AnySyncMessageLikeEvent, AnySyncTimelineEvent, Mentions, SyncMessageLikeEvent,
 };
 use matrix_sdk::ruma::serde::Raw;
-use matrix_sdk::ruma::{OwnedEventId, OwnedMxcUri, OwnedRoomId, UInt};
+use matrix_sdk::ruma::{OwnedEventId, OwnedMxcUri, OwnedRoomId, OwnedTransactionId, UInt};
 use matrix_sdk::sliding_sync::Version;
 use matrix_sdk::store::RoomLoadSettings;
+use matrix_sdk::sync::{JoinedRoomUpdate, SyncResponse};
 use matrix_sdk::utils::UrlOrQuery;
 use matrix_sdk::utils::local_server::LocalServerBuilder;
-use matrix_sdk::{Client, LoopCtrl, Room, SessionChange};
+use matrix_sdk::{Client, Room, SessionChange};
 use matrix_sdk::{ComposerDraft, ComposerDraftType};
 use tokio::sync::mpsc;
 
@@ -195,27 +201,50 @@ pub type Change = Box<dyn FnOnce(&mut Engine) + Send>;
 /// nombre de fenêtres. Jamais le texte du message.
 pub type Alert = Arc<dyn Fn(&str, &str, &str) + Send + Sync>;
 
-pub fn start(config: Config, apply: Apply, alert: Alert) -> impl Fn(&Command) + Send + 'static {
-    let (tx, rx) = mpsc::unbounded_channel::<Command>();
+/// Première attente avant de réessayer (doublée ensuite jusqu'à [`MAX_WAIT`]).
+const PACE: Duration = Duration::from_secs(2);
+
+/// Fin de la session.
+#[derive(Debug)]
+enum End {
+    /// Refusée par le serveur : la prochaine ouverture repasse par le SSO.
+    Rejected,
+    /// Impossible de démarrer (Trousseau, base locale).
+    Broken(String),
+}
+
+impl From<String> for End {
+    fn from(text: String) -> Self {
+        End::Broken(text)
+    }
+}
+
+/// Une commande des fenêtres, avec le message local affiché si c'est un envoi.
+type Order = (Command, Option<EventId>);
+
+pub fn start(
+    config: Config,
+    apply: Apply,
+    alert: Alert,
+) -> impl Fn(&Command, Option<&EventId>) + Send + 'static {
+    let (tx, rx) = mpsc::unbounded_channel::<Order>();
     std::thread::spawn(move || {
         let Ok(rt) = runtime() else { return };
-        // Une erreur arrête la synchronisation ; les fenêtres gardent ce qui est
-        // chargé et affichent l'erreur.
+        // Une coupure ne termine pas la session (voir `serve`) : on n'arrive ici
+        // que si elle est refusée, ou n'a pas pu démarrer.
         let notify = Arc::clone(&apply);
-        if let Err(e) = rt.block_on(run(config, apply, alert, rx)) {
-            // Jeton refusé même après renouvellement : la session est finie,
-            // la prochaine ouverture repasse par la connexion SSO.
-            let text = if e.contains("M_UNKNOWN_TOKEN") || e.contains("refresh") {
+        let text = match rt.block_on(run(config, apply, alert, rx)) {
+            Ok(()) => return,
+            Err(End::Rejected) => {
                 forget_account();
                 "Session expirée : quitte (q) et relance pour te reconnecter.".to_owned()
-            } else {
-                format!("Serveur injoignable : {e}")
-            };
-            notify(Box::new(move |engine| engine.set_notice(&text)));
-        }
+            }
+            Err(End::Broken(e)) => format!("Session impossible à ouvrir : {e}"),
+        };
+        notify(Box::new(move |engine| engine.set_notice(&text)));
     });
-    move |command: &Command| {
-        let _ = tx.send(command.clone());
+    move |command: &Command, local: Option<&EventId>| {
+        let _ = tx.send((command.clone(), local.cloned()));
     }
 }
 
@@ -223,8 +252,8 @@ async fn run(
     config: Config,
     apply: Apply,
     alert: Alert,
-    mut outbox: mpsc::UnboundedReceiver<Command>,
-) -> Result<(), String> {
+    outbox: mpsc::UnboundedReceiver<Order>,
+) -> Result<(), End> {
     apply(Box::new(|e| e.set_notice("Connexion au serveur…")));
     let passphrase = read_secret("store")?;
     let session = load_session()?;
@@ -257,6 +286,26 @@ async fn run(
         }
     });
 
+    serve(client, apply, alert, outbox, PACE).await
+}
+
+/// Attend avant un nouvel essai, de plus en plus longtemps.
+async fn pause(wait: &mut Duration) {
+    tokio::time::sleep(*wait).await;
+    *wait = (*wait * 2).min(MAX_WAIT);
+}
+
+const OFFLINE: &str = "Hors ligne : reconnexion automatique…";
+
+/// Session ouverte : chargement, puis synchronisation jusqu'à ce que le serveur
+/// refuse la session. Une coupure réseau ne l'arrête pas : on réessaie.
+async fn serve(
+    client: Client,
+    apply: Apply,
+    alert: Alert,
+    mut outbox: mpsc::UnboundedReceiver<Order>,
+    pace: Duration,
+) -> Result<(), End> {
     let me = client.user_id().map(|u| u.to_string()).unwrap_or_default();
     let my_name = client
         .account()
@@ -293,35 +342,61 @@ async fn run(
     //    le SDK), affiché tout de suite et marqué lu ; le serveur n'est
     //    sollicité que pour compléter un historique trop court.
     apply(Box::new(|e| e.set_notice("Chargement des conversations…")));
-    load_all(&client, &apply, true).await;
-    // 2. Rattrapage depuis le dernier passage (jeton gardé dans la base
-    //    locale) : seuls les messages arrivés entre-temps sont ajoutés, non lus.
-    apply(Box::new(|e| e.set_notice("Synchronisation…")));
-    let first = client
-        .sync_once(SyncSettings::default().timeout(std::time::Duration::ZERO))
-        .await
-        .map_err(|e| format!("synchronisation : {e}"))?;
-    load_all(&client, &apply, false).await;
-    refresh_invites(&client, &apply).await;
-    apply(Box::new(|e| e.set_notice("")));
-    report_encryption(&client, &apply).await;
-
+    let known: HashSet<OwnedRoomId> = client
+        .joined_rooms()
+        .iter()
+        .map(|r| r.room_id().to_owned())
+        .collect();
+    load_all(&client, &apply, &HashSet::new()).await;
     // Envois des fenêtres vers le serveur ; clé de récupération du chiffrement.
+    // Messages et fichiers ont chacun leur file : un gros fichier ne retarde pas
+    // les messages, et une coupure ne bloque ni l'une ni les autres commandes.
+    let ledger = Arc::new(Ledger::default());
+    let (messages, message_jobs) = mpsc::unbounded_channel::<Job>();
+    let (files, file_jobs) = mpsc::unbounded_channel::<Job>();
+    for jobs in [message_jobs, file_jobs] {
+        tokio::spawn(deliver(
+            client.clone(),
+            Arc::clone(&apply),
+            Arc::clone(&ledger),
+            jobs,
+            pace,
+        ));
+    }
     let sender = client.clone();
     let recovering = Arc::clone(&apply);
     tokio::spawn(async move {
-        while let Some(command) = outbox.recv().await {
+        while let Some((command, local)) = outbox.recv().await {
+            // Le message visé a pu recevoir son identifiant entre-temps.
+            let command = resolved(command, &ledger);
             match command {
-                Command::Send { target, body } => {
-                    let _ = send(&sender, &target, &body).await;
-                    save_draft(&sender, &target, "").await;
+                Command::Send { .. } | Command::SendReply { .. } | Command::SendFile { .. } => {
+                    let Some(local) = local else { continue };
+                    let queue = match &command {
+                        Command::SendFile { .. } => &files,
+                        Command::Send { target, .. } => {
+                            ledger.draft_sent(target);
+                            &messages
+                        }
+                        Command::SendReply { room, .. } => {
+                            ledger.draft_sent(&Target::Room(room.clone()));
+                            &messages
+                        }
+                        _ => continue,
+                    };
+                    let _ = queue.send(Job { command, local });
                 }
-                Command::SetDraft { target, text } => save_draft(&sender, &target, &text).await,
-                Command::SendFile { target, path } => {
-                    if let Err(e) = send_file(&sender, &target, &path).await {
-                        let text = format!("Envoi du fichier impossible : {e}");
-                        recovering(Box::new(move |engine| engine.set_notice(&text)));
+                Command::Resend { ref message, .. } | Command::Discard { ref message, .. } => {
+                    for queue in [&messages, &files] {
+                        let _ = queue.send(Job {
+                            command: command.clone(),
+                            local: message.clone(),
+                        });
                     }
+                }
+                Command::SetDraft { target, text } => {
+                    ledger.draft_changed(&target);
+                    save_draft(&sender, &target, &text).await;
                 }
                 Command::Download { source, name } => {
                     let text = match download(&sender, &source, &name).await {
@@ -332,12 +407,25 @@ async fn run(
                 }
                 Command::Recover { key } => recover(&sender, key.0, &recovering).await,
                 Command::MarkRead { target, up_to } => send_receipt(&sender, &target, &up_to).await,
-                Command::React { room, target, key } => react(&sender, &room, &target, &key).await,
+                Command::React { room, target, key } => {
+                    if let Err(e) = react(&sender, &room, &target, &key).await {
+                        warn(&recovering, format!("Réaction non envoyée : {e}"));
+                    }
+                }
                 Command::Unreact { room, reaction } => {
-                    unreact(&sender, &room, &reaction).await;
+                    if let Err(e) = unreact(&sender, &room, &reaction).await {
+                        warn(&recovering, format!("Réaction non retirée : {e}"));
+                    }
                 }
                 Command::Edit { room, target, body } => {
-                    edit_message(&sender, &room, &target, &body).await;
+                    if let Err(e) = edit_message(&sender, &room, &target, &body).await {
+                        warn(
+                            &recovering,
+                            format!(
+                                "Modification non envoyée, les autres voient l'ancien texte : {e}"
+                            ),
+                        );
+                    }
                 }
                 Command::Delete {
                     room,
@@ -346,21 +434,6 @@ async fn run(
                     reason,
                 } => delete_message(&sender, &room, &target, &author, &reason, &recovering).await,
                 Command::VerifyStart => start_verification(&sender, &recovering).await,
-                Command::SendReply {
-                    room,
-                    body,
-                    reply_to,
-                } => {
-                    if let (Some(joined), Ok(id)) = (
-                        joined(&sender, &room),
-                        OwnedEventId::try_from(reply_to.0.as_str()),
-                    ) {
-                        let mut content = RoomMessageEventContent::text_markdown(&body);
-                        content.relates_to =
-                            Some(Relation::Reply(ReplyRelation::with_event_id(id)));
-                        let _ = joined.send(content).await;
-                    }
-                }
                 Command::OpenDirect { user } => {
                     let Ok(id) = matrix_sdk::ruma::OwnedUserId::try_from(user.0.as_str()) else {
                         continue;
@@ -430,44 +503,202 @@ async fn run(
         }
     });
 
-    // Synchronisation continue : nouveaux salons et nouveaux messages.
-    let settings = SyncSettings::default().token(first.next_batch);
-    let syncing = client.clone();
-    client
-        .sync_with_callback(settings, move |response| {
-            let client = syncing.clone();
-            let apply = Arc::clone(&apply);
-            let alert = Arc::clone(&alert);
-            async move {
-                if !response.rooms.invited.is_empty() {
-                    refresh_invites(&client, &apply).await;
-                }
-                for room_id in response.rooms.left.keys() {
-                    let id = RoomId(room_id.to_string());
-                    apply(Box::new(move |e| e.remove_room(&id)));
-                }
-                for (room_id, update) in response.rooms.joined {
-                    let Some(room) = client.get_room(&room_id) else {
-                        continue;
-                    };
-                    upsert_room(&room, &apply).await;
-                    if room.is_space() {
-                        continue;
-                    }
-                    for event in &update.timeline.events {
-                        alert_if_needed(&room, event, &alert).await;
-                        push(&room, event, &apply).await;
-                    }
-                    // Accusés de lecture (les miens, posés depuis un autre client).
-                    if !update.ephemeral.is_empty() {
-                        apply(room_receipts(&room, false).await);
-                    }
-                }
-                LoopCtrl::Continue
+    // 2. Rattrapage depuis le dernier passage (jeton gardé dans la base
+    //    locale) : seuls les messages arrivés entre-temps sont ajoutés, non lus.
+    apply(Box::new(|e| e.set_notice("Synchronisation…")));
+    let mut wait = pace;
+    let first = loop {
+        match client
+            .sync_once(SyncSettings::default().timeout(Duration::ZERO))
+            .await
+        {
+            Ok(response) => break response,
+            Err(e) if fault(&e) == Fault::Rejected => return Err(End::Rejected),
+            Err(_) => {
+                apply(Box::new(|e| e.set_notice(OFFLINE)));
+                pause(&mut wait).await;
             }
-        })
-        .await
-        .map_err(|e| e.to_string())
+        }
+    };
+    load_all(&client, &apply, &known).await;
+    for (room_id, update) in &first.rooms.joined {
+        if known.contains(room_id)
+            && let Some(room) = client.get_room(room_id)
+        {
+            catch_up(&room, update, &apply, pace);
+        }
+    }
+    refresh_invites(&client, &apply).await;
+    apply(Box::new(|e| e.set_notice("")));
+    report_encryption(&client, &apply).await;
+
+    // 3. Synchronisation continue : nouveaux salons et nouveaux messages. Le
+    //    SDK repart du dernier jeton reçu.
+    let mut wait = pace;
+    let mut offline = false;
+    loop {
+        let settings = SyncSettings::default().timeout(Duration::from_secs(30));
+        match client.sync_once(settings).await {
+            Ok(response) => {
+                wait = pace;
+                if std::mem::take(&mut offline) {
+                    apply(Box::new(|e| {
+                        if e.notice() == OFFLINE {
+                            e.set_notice("");
+                        }
+                    }));
+                }
+                receive(&client, response, &apply, &alert, pace).await;
+            }
+            Err(e) if fault(&e) == Fault::Rejected => return Err(End::Rejected),
+            Err(_) => {
+                offline = true;
+                apply(Box::new(|e| e.set_notice(OFFLINE)));
+                pause(&mut wait).await;
+            }
+        }
+    }
+}
+
+/// Une réponse de synchronisation, appliquée au moteur.
+async fn receive(
+    client: &Client,
+    response: SyncResponse,
+    apply: &Apply,
+    alert: &Alert,
+    pace: Duration,
+) {
+    if !response.rooms.invited.is_empty() {
+        refresh_invites(client, apply).await;
+    }
+    for room_id in response.rooms.left.keys() {
+        let id = RoomId(room_id.to_string());
+        apply(Box::new(move |e| e.remove_room(&id)));
+    }
+    for (room_id, update) in response.rooms.joined {
+        let Some(room) = client.get_room(&room_id) else {
+            continue;
+        };
+        upsert_room(&room, apply).await;
+        if room.is_space() {
+            continue;
+        }
+        // Tous les messages du salon d'un coup : un seul rafraîchissement.
+        let mut changes = Vec::new();
+        for event in &update.timeline.events {
+            alert_if_needed(&room, event, alert).await;
+            changes.extend(prepare(&room, event, apply).await);
+        }
+        if !changes.is_empty() {
+            apply(Box::new(move |e| {
+                for change in changes {
+                    change(e);
+                }
+            }));
+        }
+        catch_up(&room, &update, apply, pace);
+        // Accusés de lecture (les miens, posés depuis un autre client).
+        if !update.ephemeral.is_empty() {
+            apply(room_receipts(&room, false).await);
+        }
+    }
+}
+
+/// Le serveur n'a envoyé que la fin des nouveautés (`limited`, après une longue
+/// absence) : va chercher le reste en arrière-plan.
+fn catch_up(room: &Room, update: &JoinedRoomUpdate, apply: &Apply, pace: Duration) {
+    if !update.timeline.limited || room.is_space() {
+        return;
+    }
+    let before = update
+        .timeline
+        .events
+        .iter()
+        .filter_map(|e| e.event_id())
+        .map(|id| EventId(id.to_string()))
+        .collect();
+    tokio::spawn(fill_gap(room.clone(), before, Arc::clone(apply), pace));
+}
+
+/// Pages lues au plus pour combler un trou (40 événements chacune).
+const GAP_PAGES: usize = 25;
+
+/// Remonte l'historique depuis `before` jusqu'à un message déjà affiché, et
+/// insère à leur place, non lus, ceux qui manquaient.
+async fn fill_gap(room: Room, before: Vec<EventId>, apply: Apply, pace: Duration) {
+    let room_id = RoomId(room.room_id().to_string());
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let asked = room_id.clone();
+    apply(Box::new(move |e| {
+        let _ = tx.send(e.room(&asked).map(|r| r.message_ids()).unwrap_or_default());
+    }));
+    let Ok(mut known) = rx.await else { return };
+    for id in &before {
+        known.remove(id);
+    }
+    let client = room.client();
+    let Some(event_cache) = client.event_cache() else {
+        return;
+    };
+    let Ok((cache, _handles)) = event_cache.room(room.room_id()).await else {
+        return;
+    };
+    // Salon encore vide ici (on vient d'y entrer) : une page suffit.
+    let pages = if known.is_empty() { 1 } else { GAP_PAGES };
+    let mut found: Vec<TimelineEvent> = Vec::new();
+    let mut reached = known.is_empty();
+    let mut wait = pace;
+    let mut page = 0;
+    while page < pages {
+        match cache.pagination().run_backwards_once(40).await {
+            Ok(outcome) => {
+                page += 1;
+                let hit = outcome.events.iter().any(|e| {
+                    e.event_id()
+                        .is_some_and(|id| known.contains(&EventId(id.to_string())))
+                });
+                // Du plus récent au plus ancien.
+                found.extend(outcome.events);
+                if hit || outcome.reached_start {
+                    reached = true;
+                    break;
+                }
+            }
+            // Coupure pendant la lecture : on reprend où on en était.
+            Err(_) if wait < MAX_WAIT => pause(&mut wait).await,
+            Err(_) => break,
+        }
+    }
+    let me = me_in(&room).await;
+    let mut missing = Vec::new();
+    let mut others = Vec::new();
+    for event in &found {
+        let id = event.event_id().map(|id| EventId(id.to_string()));
+        if id.is_some_and(|id| known.contains(&id)) {
+            break;
+        }
+        match decode(event, &me) {
+            Some(Decoded::Message(message, root)) => missing.push((message, root)),
+            Some(other) => others.push(other),
+            None => {}
+        }
+    }
+    missing.reverse();
+    others.reverse();
+    let names = authors(&room, &missing, &apply).await;
+    apply(Box::new(move |e| {
+        add_names(e, names);
+        e.insert_missing(&room_id, missing, &before);
+        for decoded in others {
+            apply_decoded(e, &room_id, decoded);
+        }
+        if !reached {
+            let name = e.room(&room_id).map(|r| r.name.clone()).unwrap_or_default();
+            e.set_notice(&format!(
+                "Longue absence : des messages plus anciens manquent dans {name}."
+            ));
+        }
+    }));
 }
 
 /// Alertes coupées pour ce salon (règle de notification Matrix « muet »).
@@ -918,11 +1149,13 @@ fn write_private(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
     std::fs::rename(&tmp, path)
 }
 
-/// Charge tous les salons en parallèle (voir [`load_cached`]).
-async fn load_all(client: &Client, apply: &Apply, first: bool) {
+/// Charge tous les salons en parallèle (voir [`load_cached`]) ; ceux de
+/// `loaded` le sont déjà : seules leurs nouveautés s'ajoutent.
+async fn load_all(client: &Client, apply: &Apply, loaded: &HashSet<OwnedRoomId>) {
     let mut loads = tokio::task::JoinSet::new();
     for room in client.joined_rooms() {
         let apply = Arc::clone(apply);
+        let first = !loaded.contains(room.room_id());
         loads.spawn(async move { load_cached(&room, &apply, first).await });
     }
     while loads.join_next().await.is_some() {}
@@ -976,51 +1209,63 @@ async fn load_older(client: &Client, room_id: &RoomId, apply: &Apply) {
             break;
         }
     }
+    let names = authors(&room, &older, apply).await;
+    let room_id = room_id.clone();
+    apply(Box::new(move |e| {
+        add_names(e, names);
+        e.prepend_history(&room_id, older, complete);
+        for decoded in others {
+            apply_decoded(e, &room_id, decoded);
+        }
+    }));
+}
+
+/// Noms des auteurs de ces messages ; demande au passage avatars et aperçus.
+async fn authors(
+    room: &Room,
+    messages: &[(Message, Option<EventId>)],
+    apply: &Apply,
+) -> Vec<(UserId, String)> {
+    let senders: std::collections::HashSet<&UserId> =
+        messages.iter().map(|(m, _)| &m.sender).collect();
     let mut names = Vec::new();
-    for sender in older
-        .iter()
-        .map(|(m, _)| m.sender.clone())
-        .collect::<std::collections::HashSet<_>>()
-    {
-        if let Ok(Some(member)) = room.get_member_no_sync(&sender_id(&sender)).await {
+    for sender in senders {
+        if let Ok(Some(member)) = room.get_member_no_sync(&sender_id(sender)).await {
             if let Some(mxc) = member.avatar_url() {
                 fetch_avatar(
-                    client.clone(),
+                    room.client(),
                     sender.0.clone(),
                     mxc.to_owned(),
                     Arc::clone(apply),
                 );
             }
             if let Some(name) = member.display_name() {
-                names.push((sender, name.to_owned()));
+                names.push((sender.clone(), name.to_owned()));
             }
         }
     }
-    for (message, _) in &older {
+    for (message, _) in messages {
         if let Some(a) = &message.attachment
             && a.kind == AttachmentKind::Image
         {
             fetch_preview(
-                client.clone(),
-                room_id.clone(),
+                room.client(),
+                RoomId(room.room_id().to_string()),
                 message.id.clone(),
                 a.source.clone(),
                 Arc::clone(apply),
             );
         }
     }
-    let room_id = room_id.clone();
-    apply(Box::new(move |e| {
-        for (sender, name) in names {
-            if e.display_name(&sender) != name {
-                e.add_member(sender, &name);
-            }
+    names
+}
+
+fn add_names(e: &mut Engine, names: Vec<(UserId, String)>) {
+    for (sender, name) in names {
+        if e.display_name(&sender) != name {
+            e.add_member(sender, &name);
         }
-        e.prepend_history(&room_id, older, complete);
-        for decoded in others {
-            apply_decoded(e, &room_id, decoded);
-        }
-    }));
+    }
 }
 
 /// Modification, réaction ou suppression, appliquée au moteur.
@@ -1211,43 +1456,65 @@ fn joined(client: &Client, room: &RoomId) -> Option<Room> {
         .and_then(|id| client.get_room(&id))
 }
 
+/// Salon et message visés, ou la raison pour laquelle on ne peut pas agir.
+fn locate(client: &Client, room: &RoomId, id: &EventId) -> Result<(Room, OwnedEventId), String> {
+    if is_local(id) {
+        return Err("ce message n'est pas encore envoyé".to_owned());
+    }
+    let room = joined(client, room).ok_or("salon inconnu")?;
+    let id = OwnedEventId::try_from(id.0.as_str()).map_err(|e| e.to_string())?;
+    Ok((room, id))
+}
+
+fn warn(apply: &Apply, text: String) {
+    apply(Box::new(move |engine| engine.set_notice(&text)));
+}
+
+/// Commande dont le message visé porte l'identifiant du serveur, s'il vient
+/// d'être envoyé d'ici.
+fn resolved(mut command: Command, ledger: &Ledger) -> Command {
+    match &mut command {
+        Command::React { target, .. }
+        | Command::Edit { target, .. }
+        | Command::Delete { target, .. } => *target = ledger.resolve(target),
+        Command::MarkRead { up_to, .. } => *up_to = ledger.resolve(up_to),
+        _ => {}
+    }
+    command
+}
+
 /// Réaction (emoji) à un message.
-async fn react(client: &Client, room: &RoomId, target: &EventId, key: &str) {
-    let (Some(room), Ok(target)) = (
-        joined(client, room),
-        OwnedEventId::try_from(target.0.as_str()),
-    ) else {
-        return;
-    };
+async fn react(client: &Client, room: &RoomId, target: &EventId, key: &str) -> Result<(), String> {
+    let (room, target) = locate(client, room, target)?;
     let content = ReactionEventContent::new(Annotation::new(target, key.to_owned()));
-    let _ = room.send(content).await;
+    room.send(content).await.map_err(|e| e.to_string())?;
+    Ok(())
 }
 
 /// Retire une réaction (suppression de son événement).
-async fn unreact(client: &Client, room: &RoomId, reaction: &EventId) {
+async fn unreact(client: &Client, room: &RoomId, reaction: &EventId) -> Result<(), String> {
     if reaction.0.starts_with(engine::LOCAL_REACTION) {
-        return;
+        return Ok(());
     }
-    let (Some(room), Ok(id)) = (
-        joined(client, room),
-        OwnedEventId::try_from(reaction.0.as_str()),
-    ) else {
-        return;
-    };
-    let _ = room.redact(&id, None, None).await;
+    let (room, id) = locate(client, room, reaction)?;
+    room.redact(&id, None, None)
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(())
 }
 
 /// Nouveau texte d'un de mes messages (remplacement Matrix, compatible Element).
-async fn edit_message(client: &Client, room: &RoomId, target: &EventId, body: &str) {
-    let (Some(room), Ok(target)) = (
-        joined(client, room),
-        OwnedEventId::try_from(target.0.as_str()),
-    ) else {
-        return;
-    };
+async fn edit_message(
+    client: &Client,
+    room: &RoomId,
+    target: &EventId,
+    body: &str,
+) -> Result<(), String> {
+    let (room, target) = locate(client, room, target)?;
     let content = RoomMessageEventContent::text_markdown(body)
         .make_replacement(ReplacementMetadata::new(target, None));
-    let _ = room.send(content).await;
+    room.send(content).await.map_err(|e| e.to_string())?;
+    Ok(())
 }
 
 /// Suppression d'un message. Celle du message d'un autre (modération) est
@@ -1315,7 +1582,7 @@ async fn send_receipt(client: &Client, target: &Target, up_to: &EventId) {
     let Ok(event) = OwnedEventId::try_from(up_to.0.as_str()) else {
         return;
     };
-    if up_to.0.starts_with("$ev") && up_to.0[3..].chars().all(|c| c.is_ascii_digit()) {
+    if is_local(up_to) {
         return;
     }
     let Some(room) = OwnedRoomId::try_from(target.room().0.as_str())
@@ -1408,14 +1675,6 @@ async fn load_room(room: &Room, apply: &Apply) {
         }
         receipts(e);
     }));
-}
-
-/// Un événement du serveur vers le moteur (messages seulement ; les
-/// modifications, réactions et changements d'état sont ignorés pour l'instant).
-async fn push(room: &Room, event: &TimelineEvent, apply: &Apply) {
-    if let Some(change) = prepare(room, event, apply).await {
-        apply(change);
-    }
 }
 
 /// Modification du moteur qui ajoute un événement (avec le nom de l'auteur),
@@ -1625,6 +1884,7 @@ fn decode(event: &TimelineEvent, me: &Me) -> Option<Decoded> {
             body,
             minute,
             pending: false,
+            failed: false,
             stamp,
             edited: false,
             redacted,
@@ -1795,9 +2055,15 @@ fn mime_of(path: &std::path::Path) -> mime::Mime {
     text.parse().unwrap_or(mime::APPLICATION_OCTET_STREAM)
 }
 
-/// Envoie un fichier local, dans le salon ou dans un fil.
-async fn send_file(client: &Client, target: &Target, path: &str) -> Result<(), String> {
-    let room = joined(client, target.room()).ok_or("salon inconnu")?;
+/// Envoie un fichier local, dans le salon ou dans le fil `root`.
+async fn send_file(
+    client: &Client,
+    room: &RoomId,
+    root: Option<OwnedEventId>,
+    path: &str,
+    txn: OwnedTransactionId,
+) -> Result<OwnedEventId, SendError> {
+    let room = joined(client, room).ok_or_else(|| "salon inconnu".to_owned())?;
     let path = std::path::Path::new(path);
     let data = tokio::fs::read(path)
         .await
@@ -1806,20 +2072,18 @@ async fn send_file(client: &Client, target: &Target, path: &str) -> Result<(), S
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_else(|| "fichier".to_owned());
-    let mut config = AttachmentConfig::new();
-    if let Target::Thread(_, root) = target {
-        let root = OwnedEventId::try_from(root.0.as_str()).map_err(|e| e.to_string())?;
+    let mut config = AttachmentConfig::new().txn_id(txn);
+    if let Some(root) = root {
         config = config.reply(Some(Reply {
             event_id: root,
             enforce_thread: EnforceThread::Threaded(ReplyWithinThread::No),
             add_mentions: AddMentions::No,
         }));
     }
-    let mime = mime_of(path);
-    room.send_attachment(name, &mime, data, config)
-        .await
-        .map_err(|e| e.to_string())?;
-    Ok(())
+    let sent = room
+        .send_attachment(name, &mime_of(path), data, config)
+        .await?;
+    Ok(sent.event_id)
 }
 
 /// Télécharge une pièce jointe dans ~/Downloads (sans écraser) et l'ouvre.
@@ -1876,18 +2140,6 @@ fn mentions_me(mentions: Option<&Mentions>, body: &str, me: &Me) -> bool {
         .into_iter()
         .filter(|w| w.chars().count() >= 3)
         .any(|w| text.contains(&w.to_lowercase()))
-}
-
-async fn send(client: &Client, target: &Target, body: &str) -> Result<(), String> {
-    let room_id = OwnedRoomId::try_from(target.room().0.as_str()).map_err(|e| e.to_string())?;
-    let room = client.get_room(&room_id).ok_or("salon inconnu")?;
-    let mut content = RoomMessageEventContent::text_markdown(body);
-    if let Target::Thread(_, root) = target {
-        let root = OwnedEventId::try_from(root.0.as_str()).map_err(|e| e.to_string())?;
-        content.relates_to = Some(Relation::Thread(Thread::without_fallback(root)));
-    }
-    room.send(content).await.map_err(|e| e.to_string())?;
-    Ok(())
 }
 
 /// Minutes depuis minuit, heure locale.

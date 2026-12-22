@@ -1,0 +1,382 @@
+//! Pannes simulées sur un faux serveur Matrix local : coupure, refus, message
+//! en double, longue absence, session refusée.
+
+use std::collections::VecDeque;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use engine::{Command, Engine, EventId, RoomId, Target, UserId};
+use matrix_sdk::test_utils::mocks::MatrixMockServer;
+use serde_json::{Value, json};
+use tokio::sync::mpsc;
+use wiremock::matchers::{method, path_regex};
+use wiremock::{Mock, Request, Respond, ResponseTemplate};
+
+use crate::{Apply, End, Order, serve};
+
+const ROOM: &str = "!essai:exemple.org";
+const PACE: Duration = Duration::from_millis(20);
+
+/// Réponses données dans l'ordre ; la dernière règle sert ensuite sans fin.
+struct Script {
+    steps: Mutex<VecDeque<ResponseTemplate>>,
+    then: ResponseTemplate,
+    seen: Arc<Mutex<Vec<String>>>,
+}
+
+impl Respond for Script {
+    fn respond(&self, request: &Request) -> ResponseTemplate {
+        self.seen.lock().unwrap().push(request.url.path().into());
+        self.steps
+            .lock()
+            .unwrap()
+            .pop_front()
+            .unwrap_or_else(|| self.then.clone())
+    }
+}
+
+type Seen = Arc<Mutex<Vec<String>>>;
+
+async fn route(
+    server: &MatrixMockServer,
+    verb: &str,
+    path: &str,
+    steps: Vec<ResponseTemplate>,
+    then: ResponseTemplate,
+) -> Seen {
+    let seen = Seen::default();
+    Mock::given(method(verb))
+        .and(path_regex(path))
+        .respond_with(Script {
+            steps: Mutex::new(steps.into()),
+            then,
+            seen: Arc::clone(&seen),
+        })
+        .mount(server.server())
+        .await;
+    seen
+}
+
+fn ok(body: Value) -> ResponseTemplate {
+    ResponseTemplate::new(200).set_body_json(body)
+}
+
+fn down() -> ResponseTemplate {
+    ResponseTemplate::new(502).set_body_string("<html>panne</html>")
+}
+
+fn refused(code: u16, errcode: &str) -> ResponseTemplate {
+    ResponseTemplate::new(code).set_body_json(json!({"errcode": errcode, "error": "non"}))
+}
+
+fn text(id: &str, sender: &str, body: &str, ts: u64) -> Value {
+    json!({
+        "type": "m.room.message", "event_id": id, "sender": sender,
+        "origin_server_ts": ts * 1000,
+        "content": {"msgtype": "m.text", "body": body},
+    })
+}
+
+/// Synchronisation avec ces messages dans le salon d'essai.
+fn sync(next: &str, limited: bool, events: Vec<Value>) -> ResponseTemplate {
+    let member = json!({
+        "type": "m.room.member", "event_id": "$membre", "sender": "@example:localhost",
+        "state_key": "@example:localhost", "origin_server_ts": 1,
+        "content": {"membership": "join"},
+    });
+    ok(json!({
+        "next_batch": next,
+        "rooms": {"join": {ROOM: {
+            "state": {"events": [member]},
+            "timeline": {"events": events, "limited": limited, "prev_batch": format!("avant-{next}")},
+        }}},
+    }))
+}
+
+/// Synchronisation sans nouveauté (attend un peu, comme un vrai serveur).
+fn quiet() -> ResponseTemplate {
+    ok(json!({"next_batch": "calme"})).set_delay(Duration::from_millis(30))
+}
+
+struct Session {
+    engine: Arc<Mutex<Engine>>,
+    orders: mpsc::UnboundedSender<Order>,
+    end: tokio::task::JoinHandle<Result<(), End>>,
+}
+
+impl Session {
+    async fn open(server: &MatrixMockServer) -> Self {
+        let client = server.client_builder().build().await;
+        let engine = Arc::new(Mutex::new(Engine::new(UserId(String::new()), "")));
+        let shared = Arc::clone(&engine);
+        let apply: Apply = Arc::new(move |change| change(&mut shared.lock().unwrap()));
+        let (orders, outbox) = mpsc::unbounded_channel();
+        let end = tokio::spawn(serve(
+            client,
+            apply,
+            Arc::new(|_: &str, _: &str, _: &str| {}),
+            outbox,
+            PACE,
+        ));
+        Session {
+            engine,
+            orders,
+            end,
+        }
+    }
+
+    fn act(&self, command: Command) -> Option<EventId> {
+        let local = self.engine.lock().unwrap().submit(&command).unwrap();
+        self.orders.send((command, local.clone())).unwrap();
+        local
+    }
+
+    fn bodies(&self) -> Vec<String> {
+        let engine = self.engine.lock().unwrap();
+        engine
+            .room(&room())
+            .map(|r| r.main().iter().map(|m| m.body.clone()).collect())
+            .unwrap_or_default()
+    }
+
+    /// Attend que `ready` soit vrai (5 s au plus).
+    async fn until(&self, what: &str, ready: impl Fn(&Engine) -> bool) {
+        for _ in 0..250 {
+            if ready(&self.engine.lock().unwrap()) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let notice = self.engine.lock().unwrap().notice().to_owned();
+        panic!("{what} : {:?}, avis « {notice} »", self.bodies());
+    }
+}
+
+fn room() -> RoomId {
+    RoomId(ROOM.into())
+}
+
+fn send(body: &str) -> Command {
+    Command::Send {
+        target: Target::Room(room()),
+        body: body.into(),
+    }
+}
+
+fn has(e: &Engine, body: &str) -> bool {
+    e.room(&room())
+        .is_some_and(|r| r.main().iter().any(|m| m.body == body))
+}
+
+/// Serveur avec le salon d'essai et un message, puis `steps` à la suite.
+async fn server_with(steps: Vec<ResponseTemplate>) -> (MatrixMockServer, Seen) {
+    let server = MatrixMockServer::new().await;
+    let mut all = vec![sync(
+        "s1",
+        false,
+        vec![text("$un", "@alice:exemple.org", "un", 100)],
+    )];
+    all.extend(steps);
+    let seen = route(&server, "GET", "/sync$", all, quiet()).await;
+    // Salon non chiffré.
+    server.mock_room_state_encryption().plain().mount().await;
+    (server, seen)
+}
+
+#[tokio::test]
+async fn la_synchronisation_reprend_apres_une_coupure() {
+    let (server, _) = server_with(vec![
+        down(),
+        down(),
+        down(),
+        sync(
+            "s2",
+            false,
+            vec![text("$deux", "@alice:exemple.org", "deux", 200)],
+        ),
+    ])
+    .await;
+    let s = Session::open(&server).await;
+    s.until("message d'après la coupure", |e| has(e, "deux"))
+        .await;
+    s.until("avis de coupure retiré", |e| e.notice().is_empty())
+        .await;
+    assert!(!s.end.is_finished());
+}
+
+#[tokio::test]
+async fn demarrer_hors_ligne_puis_se_connecter() {
+    let server = MatrixMockServer::new().await;
+    let first = sync(
+        "s1",
+        false,
+        vec![text("$un", "@alice:exemple.org", "un", 100)],
+    );
+    route(
+        &server,
+        "GET",
+        "/sync$",
+        vec![down(), down(), first],
+        quiet(),
+    )
+    .await;
+    let s = Session::open(&server).await;
+    s.until("conversation chargée", |e| has(e, "un")).await;
+}
+
+#[tokio::test]
+async fn session_refusee_mais_pas_pour_une_panne() {
+    let (server, _) = server_with(vec![down(), refused(401, "M_UNKNOWN_TOKEN")]).await;
+    let s = Session::open(&server).await;
+    let end = tokio::time::timeout(Duration::from_secs(10), s.end)
+        .await
+        .expect("fin de session")
+        .unwrap();
+    assert!(matches!(end, Err(End::Rejected)));
+}
+
+#[tokio::test]
+async fn un_envoi_coupe_repart_sans_doublon() {
+    let (server, _) = server_with(vec![]).await;
+    let puts = route(
+        &server,
+        "PUT",
+        "/send/m.room.message/",
+        vec![down(), down()],
+        ok(json!({"event_id": "$envoye"})),
+    )
+    .await;
+    let s = Session::open(&server).await;
+    s.until("salon", |e| has(e, "un")).await;
+    let local = s.act(send("bonjour")).unwrap();
+    s.until("envoi confirmé", |e| {
+        e.room(&room())
+            .unwrap()
+            .find(&EventId("$envoye".into()))
+            .is_some_and(|m| !m.pending && !m.failed)
+    })
+    .await;
+    assert!(
+        s.engine
+            .lock()
+            .unwrap()
+            .room(&room())
+            .unwrap()
+            .find(&local)
+            .is_none()
+    );
+    let puts = puts.lock().unwrap();
+    assert_eq!(puts.len(), 3);
+    assert!(
+        puts.iter().all(|p| *p == puts[0]),
+        "même numéro de transaction"
+    );
+}
+
+#[tokio::test]
+async fn un_refus_se_voit_puis_se_renvoie_ou_s_abandonne() {
+    let (server, _) = server_with(vec![]).await;
+    let no = || refused(403, "M_FORBIDDEN");
+    route(
+        &server,
+        "PUT",
+        "/send/m.room.message/",
+        vec![no(), no(), no()],
+        ok(json!({"event_id": "$enfin"})),
+    )
+    .await;
+    let s = Session::open(&server).await;
+    s.until("salon", |e| has(e, "un")).await;
+    let failed = |id: EventId| {
+        move |e: &Engine| {
+            e.room(&room())
+                .unwrap()
+                .find(&id)
+                .is_some_and(|m| m.failed && !m.pending)
+        }
+    };
+    let first = s.act(send("abandonné")).unwrap();
+    s.until("premier refus", failed(first.clone())).await;
+    s.act(Command::Discard {
+        room: room(),
+        message: first,
+    });
+    assert_eq!(s.bodies(), ["un"]);
+
+    let second = s.act(send("important")).unwrap();
+    s.until("deuxième refus", failed(second.clone())).await;
+    let again = Command::Resend {
+        room: room(),
+        message: second.clone(),
+    };
+    s.act(again.clone());
+    s.until("troisième refus", failed(second)).await;
+    s.act(again);
+    s.until("renvoi accepté", |e| {
+        e.room(&room())
+            .unwrap()
+            .find(&EventId("$enfin".into()))
+            .is_some_and(|m| m.body == "important" && !m.failed)
+    })
+    .await;
+    assert_eq!(s.bodies(), ["un", "important"]);
+}
+
+#[tokio::test]
+async fn les_messages_manques_reviennent_a_leur_place() {
+    // Après une absence, le serveur n'envoie que le dernier message (« cinq »).
+    let (server, _) = server_with(vec![sync(
+        "s2",
+        true,
+        vec![text("$cinq", "@alice:exemple.org", "cinq", 500)],
+    )])
+    .await;
+    let page = |ids: &[(&str, &str, u64)], end: Option<&str>| {
+        let chunk: Vec<Value> = ids
+            .iter()
+            .map(|(id, body, ts)| {
+                let mut e = text(id, "@alice:exemple.org", body, *ts);
+                e["room_id"] = json!(ROOM);
+                e
+            })
+            .collect();
+        let mut v = json!({"start": "x", "chunk": chunk});
+        if let Some(end) = end {
+            v["end"] = json!(end);
+        }
+        v
+    };
+    // Le salon tient en peu de messages : la page dépend du jeton demandé.
+    struct Pages(Value, Value, Value);
+    impl Respond for Pages {
+        fn respond(&self, request: &Request) -> ResponseTemplate {
+            let from = request
+                .url
+                .query_pairs()
+                .find(|(k, _)| k == "from")
+                .map(|(_, v)| v.into_owned())
+                .unwrap_or_default();
+            ok(match from.as_str() {
+                "avant-s2" => self.0.clone(),
+                "suite" => self.1.clone(),
+                _ => self.2.clone(),
+            })
+        }
+    }
+    Mock::given(method("GET"))
+        .and(path_regex("/messages$"))
+        .respond_with(Pages(
+            page(
+                &[("$quatre", "quatre", 400), ("$trois", "trois", 300)],
+                Some("suite"),
+            ),
+            page(&[("$deux", "deux", 200), ("$un", "un", 100)], Some("debut")),
+            page(&[], None),
+        ))
+        .mount(server.server())
+        .await;
+    let s = Session::open(&server).await;
+    s.until("trou comblé", |e| has(e, "deux") && has(e, "cinq"))
+        .await;
+    assert_eq!(s.bodies(), ["un", "deux", "trois", "quatre", "cinq"]);
+}

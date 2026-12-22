@@ -740,6 +740,7 @@ fn handle_key(app: &mut App, key: KeyEvent) {
                 KeyCode::Char('u') if !ctrl => app.open_link(),
                 KeyCode::PageUp => app.scroll_by(-10),
                 KeyCode::PageDown => app.scroll_by(10),
+                KeyCode::Enter if app.selected_failed() => app.resend(),
                 KeyCode::Enter | KeyCode::Char(' ') => app.toggle_thread(),
                 KeyCode::Char('r') => app.start_reply(),
                 KeyCode::Char('R') => app.start_quote(),

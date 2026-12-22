@@ -27,6 +27,9 @@ pub struct Message {
     /// Envoyé depuis ce client, pas encore revenu du serveur (écho local).
     #[serde(default)]
     pub pending: bool,
+    /// Refusé par le serveur : à renvoyer ou à abandonner.
+    #[serde(default)]
+    pub failed: bool,
     /// Date d'envoi en secondes depuis 1970 (0 : inconnue, données fictives).
     #[serde(default)]
     pub stamp: u64,
@@ -194,6 +197,38 @@ impl Room {
 
     /// Messages de la conversation principale, dans l'ordre chronologique.
     /// Un message parent de fil y reste à sa place, quelle que soit l'activité du fil.
+    /// Identifiants de tous les messages chargés, fils compris.
+    pub fn message_ids(&self) -> std::collections::HashSet<EventId> {
+        self.main
+            .iter()
+            .chain(self.threads.values().flatten())
+            .map(|m| m.id.clone())
+            .collect()
+    }
+
+    /// Retire un message (envoi abandonné, ou doublon local). Vrai s'il y était.
+    fn remove(&mut self, id: &EventId) -> bool {
+        if let Some(i) = self.main.iter().position(|m| &m.id == id) {
+            self.main.remove(i);
+            if i < self.read_main {
+                self.read_main -= 1;
+            }
+            return true;
+        }
+        for (root, replies) in &mut self.threads {
+            if let Some(i) = replies.iter().position(|m| &m.id == id) {
+                replies.remove(i);
+                if let Some(read) = self.read_threads.get_mut(root)
+                    && i < *read
+                {
+                    *read -= 1;
+                }
+                return true;
+            }
+        }
+        false
+    }
+
     fn find_mut(&mut self, id: &EventId) -> Option<&mut Message> {
         self.main
             .iter_mut()
@@ -411,6 +446,16 @@ pub enum Command {
         source: String,
         name: String,
     },
+    /// Renvoyer un de mes messages en échec.
+    Resend {
+        room: RoomId,
+        message: EventId,
+    },
+    /// Abandonner un de mes messages en échec : il n'a jamais été envoyé.
+    Discard {
+        room: RoomId,
+        message: EventId,
+    },
     /// Supprimer un message (le mien, ou celui d'un autre en modération).
     Delete {
         room: RoomId,
@@ -508,6 +553,136 @@ impl Engine {
         }
     }
 
+    /// Applique une commande et, pour un envoi, renvoie l'identifiant local du
+    /// message affiché en attendant le serveur (voir [`Engine::confirm_sent`]
+    /// et [`Engine::mark_failed`]).
+    pub fn submit(&mut self, command: &Command) -> Result<Option<EventId>, EngineError> {
+        match command {
+            Command::Send { target, body } => self.send(target, body).map(Some),
+            Command::SendFile { target, path } => self.send_file(target, path).map(Some),
+            Command::SendReply {
+                room,
+                body,
+                reply_to,
+            } => {
+                let id = self.send(&Target::Room(room.clone()), body)?;
+                if let Some(m) = self.room_mut(room)?.find_mut(&id) {
+                    m.reply_to = Some(reply_to.clone());
+                }
+                Ok(Some(id))
+            }
+            Command::Resend { room, message } => {
+                match self.room_mut(room)?.find_mut(message) {
+                    Some(m) if m.failed => {
+                        m.failed = false;
+                        m.pending = true;
+                    }
+                    _ => return Err(EngineError::UnknownMessage(message.clone())),
+                }
+                self.revision += 1;
+                Ok(Some(message.clone()))
+            }
+            other => self.apply(other).map(|()| None),
+        }
+    }
+
+    /// Le serveur a accepté l'envoi `local` : il porte désormais `id`.
+    pub fn confirm_sent(&mut self, room: &RoomId, local: &EventId, id: &EventId) {
+        let Ok(r) = self.room_mut(room) else { return };
+        if r.find(id).is_some() {
+            // La synchronisation l'a déjà apporté.
+            if !r.remove(local) {
+                return;
+            }
+        } else if let Some(m) = r.find_mut(local) {
+            m.id = id.clone();
+            m.pending = false;
+            m.failed = false;
+        } else {
+            return;
+        }
+        self.rename_thread(room, local, id);
+        self.revision += 1;
+    }
+
+    /// Le serveur a refusé l'envoi `local`.
+    pub fn mark_failed(&mut self, room: &RoomId, local: &EventId) {
+        if let Ok(r) = self.room_mut(room)
+            && let Some(m) = r.find_mut(local)
+        {
+            m.pending = false;
+            m.failed = true;
+            self.revision += 1;
+        }
+    }
+
+    /// Un fil ouvert sous un message encore local suit son nouvel identifiant.
+    fn rename_thread(&mut self, room: &RoomId, old: &EventId, new: &EventId) {
+        let Ok(r) = self.room_mut(room) else { return };
+        if let Some(replies) = r.threads.remove(old) {
+            r.threads.entry(new.clone()).or_default().extend(replies);
+        }
+        if let Some(read) = r.read_threads.remove(old) {
+            r.read_threads.insert(new.clone(), read);
+        }
+        let old = Target::Thread(room.clone(), old.clone());
+        if let Some(draft) = self.drafts.remove(&old) {
+            self.drafts
+                .insert(Target::Thread(room.clone(), new.clone()), draft);
+        }
+    }
+
+    /// Messages manqués (synchronisation incomplète après une absence),
+    /// du plus ancien au plus récent : insérés avant le premier de `before`
+    /// présent dans la conversation, non lus. Renvoie le nombre ajouté.
+    pub fn insert_missing(
+        &mut self,
+        room: &RoomId,
+        missing: Vec<(Message, Option<EventId>)>,
+        before: &[EventId],
+    ) -> usize {
+        let Ok(room) = self.room_mut(room) else {
+            return 0;
+        };
+        let mut at = before
+            .iter()
+            .find_map(|id| room.main_index(id))
+            .unwrap_or(room.main.len());
+        let mut added = 0;
+        for (message, root) in missing {
+            if room.find(&message.id).is_some() {
+                continue;
+            }
+            added += 1;
+            match root.filter(|r| room.main_index(r).is_some()) {
+                Some(root) => {
+                    let replies = room.threads.entry(root.clone()).or_default();
+                    let index = replies
+                        .iter()
+                        .position(|m| m.stamp > message.stamp)
+                        .unwrap_or(replies.len());
+                    replies.insert(index, message);
+                    if let Some(read) = room.read_threads.get_mut(&root)
+                        && index < *read
+                    {
+                        *read += 1;
+                    }
+                }
+                None => {
+                    room.main.insert(at, message);
+                    if at < room.read_main {
+                        room.read_main += 1;
+                    }
+                    at += 1;
+                }
+            }
+        }
+        if added > 0 {
+            self.revision += 1;
+        }
+        added
+    }
+
     /// Applique une commande d'une vue.
     pub fn apply(&mut self, command: &Command) -> Result<(), EngineError> {
         match command {
@@ -515,7 +690,21 @@ impl Engine {
                 self.set_draft(target, text.clone());
                 Ok(())
             }
-            Command::Send { target, body } => self.send(target, body).map(|_| ()),
+            Command::Send { .. }
+            | Command::SendFile { .. }
+            | Command::SendReply { .. }
+            | Command::Resend { .. } => self.submit(command).map(|_| ()),
+            Command::Discard { room, message } => {
+                if self
+                    .room(room)
+                    .and_then(|r| r.find(message))
+                    .is_some_and(|m| m.failed)
+                    && self.room_mut(room)?.remove(message)
+                {
+                    self.revision += 1;
+                }
+                Ok(())
+            }
             Command::MarkRead { target, up_to } => self.mark_read(target, up_to),
             Command::Recover { .. } => Ok(()),
             Command::React { room, target, key } => {
@@ -536,22 +725,7 @@ impl Engine {
                     Err(EngineError::UnknownMessage(target.clone()))
                 }
             }
-            Command::SendFile { target, path } => self.send_file(target, path).map(|_| ()),
             Command::Download { .. } => Ok(()),
-            Command::SendReply {
-                room,
-                body,
-                reply_to,
-            } => {
-                let target = Target::Room(room.clone());
-                let id = self.send(&target, body)?;
-                if let Ok(room) = self.room_mut(room)
-                    && let Some(m) = room.find_mut(&id)
-                {
-                    m.reply_to = Some(reply_to.clone());
-                }
-                Ok(())
-            }
             // En maquette, le salon direct est créé sur place ; en réel, par
             // le serveur (il arrive avec la synchronisation).
             Command::OpenDirect { user } => {
@@ -778,6 +952,7 @@ impl Engine {
             body: body.to_owned(),
             minute: self.minute,
             pending: false,
+            failed: false,
             stamp: now_secs(),
             edited: false,
             redacted: false,
@@ -1007,8 +1182,20 @@ impl Engine {
         let me = self.me.clone();
         self.activity_seq += 1;
         let seq = self.activity_seq;
+        let room_id = room.clone();
         let room = self.room_mut(room)?;
         if let Some(known) = room.find_mut(&event.id) {
+            // Mon fichier, confirmé avant son retour : la version du serveur
+            // dit où le télécharger.
+            if let (Some(mine), Some(theirs)) = (&known.attachment, &event.attachment)
+                && mine.source.is_empty()
+                && !theirs.source.is_empty()
+            {
+                known.attachment = event.attachment.clone();
+                known.body = event.body.clone();
+                self.revision += 1;
+                return Ok(());
+            }
             // Déjà là : seul son texte peut changer (message déchiffré après
             // récupération des clés).
             if known.body != event.body && !known.pending {
@@ -1034,10 +1221,11 @@ impl Engine {
                             == event.attachment.as_ref().map(|a| &a.name)
                 })
             {
-                echo.id = event.id;
+                let local = std::mem::replace(&mut echo.id, event.id.clone());
                 echo.minute = event.minute;
                 echo.pending = false;
                 echo.attachment = event.attachment;
+                self.rename_thread(&room_id, &local, &event.id);
                 self.revision += 1;
                 return Ok(());
             }
@@ -1391,6 +1579,7 @@ mod tests {
             body: body.into(),
             minute: 600,
             pending: false,
+            failed: false,
             stamp: 0,
             edited: false,
             redacted: false,
@@ -1462,6 +1651,7 @@ mod tests {
             body: "salut".into(),
             minute: 0,
             pending: false,
+            failed: false,
             stamp: 0,
             edited: false,
             redacted: false,
@@ -1531,6 +1721,7 @@ mod tests {
             body: String::new(),
             minute: 0,
             pending: false,
+            failed: false,
             stamp: 0,
             edited: false,
             redacted: false,

@@ -14,3 +14,10 @@ serde_json.workspace = true
 libc.workspace = true
 futures-util.workspace = true
 mime.workspace = true
+
+[dev-dependencies]
+# Faux serveur Matrix du SDK (coupures, refus, absences) : tests seulement.
+matrix-sdk = { workspace = true, features = ["testing"] }
+matrix-sdk-test = "0.21"
+wiremock = "0.6"
+tokio = { workspace = true, features = ["macros", "test-util"] }
