@@ -514,9 +514,18 @@ fn thread_section(
     }
     t.block_end.push(chip_line);
 
+    let start = ui.thread_start(room, &message.id);
+    if start > 0 {
+        let mut line = rail();
+        line.push(Span::styled(
+            format!("▴ voir les {start} réponses précédentes"),
+            Style::new().fg(theme::accent()),
+        ));
+        t.push(LineKind::Earlier(i), Line::from(line));
+    }
     let chosen = if selected { app.selected_reply() } else { None };
     let text_max = width.saturating_sub(RAIL_X + 2 + 4 + 1).max(8);
-    for (r, reply) in replies.iter().enumerate() {
+    for (r, reply) in replies.iter().enumerate().skip(start) {
         // Réponse choisie : même fond que la carte sélectionnée.
         let bg = if chosen == Some(r) {
             theme::card_bg_sel()

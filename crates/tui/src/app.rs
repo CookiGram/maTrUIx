@@ -67,6 +67,8 @@ pub enum LineKind {
     Body(usize),
     Summary(usize),
     Preview(usize),
+    /// « Voir les précédentes », en haut d'un long fil déplié.
+    Earlier(usize),
     Reply(usize, usize),
     ReplyBody(usize, usize),
     Composer,
@@ -103,6 +105,9 @@ impl LineKind {
 pub struct RoomUi {
     pub selected: usize,
     pub expanded: HashSet<EventId>,
+    /// Première réponse affichée de chaque fil déplié ; avant elle, « voir les
+    /// précédentes » (voir [`App::settle_threads`]).
+    pub thread_from: HashMap<EventId, EventId>,
     /// Première ligne affichée.
     pub scroll: usize,
     /// La vue suit la sélection (faux après un défilement à la souris).
@@ -151,6 +156,8 @@ pub struct LinkSpot {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MenuAction {
     ToggleThread,
+    WholeThread,
+    Topic,
     Resend,
     Discard,
     ReplyThread,
@@ -229,6 +236,10 @@ pub enum Dialog {
     },
     /// Fichier reçu d'un type qui pourrait exécuter quelque chose.
     Risky { source: String, name: String },
+    /// Nouveau sujet du salon.
+    Topic { text: String },
+    /// Nouveaux droits d'un membre, à confirmer.
+    Level { user: engine::UserId, level: i64 },
 }
 
 /// Relire ou réécrire le brouillon avec le modèle embarqué de macOS.
@@ -247,6 +258,32 @@ pub enum Assist {
         original: String,
         text: String,
     },
+}
+
+/// Réponses montrées à l'ouverture d'un long fil, et à chaque « voir les
+/// précédentes ».
+const THREAD_TAIL: usize = 10;
+const THREAD_STEP: usize = 20;
+
+impl RoomUi {
+    /// Rang de la première réponse affichée dans ce fil.
+    pub fn thread_start(&self, room: &engine::Room, root: &EventId) -> usize {
+        self.thread_from
+            .get(root)
+            .and_then(|from| room.thread(root).iter().position(|m| m.id == *from))
+            .unwrap_or(0)
+    }
+}
+
+/// Nom du rôle qui correspond à un niveau de pouvoir Matrix.
+pub fn role_name(level: i64) -> String {
+    match level {
+        i64::MAX => "créateur".into(),
+        100 => "administrateur".into(),
+        50 => "modérateur".into(),
+        0 => "membre".into(),
+        other => format!("niveau {other}"),
+    }
 }
 
 /// Lance le traitement hors du fil de l'interface ; le résultat revient par
@@ -454,6 +491,43 @@ impl App {
 
     pub fn start_members(&mut self) {
         self.members = Some(0);
+        let room = self.room_id().clone();
+        self.act(Action::Engine(Command::LoadMembers { room }));
+    }
+
+    /// `a`, `m`, `s` dans la liste des membres : droits de la personne choisie.
+    pub fn members_level(&mut self, level: i64) {
+        let Some(user) = self
+            .members
+            .and_then(|pick| self.room_members().get(pick).cloned())
+        else {
+            return;
+        };
+        let Some(room) = self.engine.room(self.room_id()) else {
+            return;
+        };
+        let name = self.engine.display_name(&user);
+        if room.level(&user) == level {
+            self.status = format!("{name} : déjà {}.", role_name(level));
+        } else if !room.may_set_level(self.engine.me(), &user, level) {
+            self.status = format!("Tu n'as pas les droits pour changer ceux de {name}.");
+        } else {
+            self.members = None;
+            self.dialog = Some(Dialog::Level { user, level });
+        }
+    }
+
+    /// `t` : changer le sujet du salon.
+    pub fn start_topic(&mut self) {
+        let Some(room) = self.engine.room(self.room_id()) else {
+            return;
+        };
+        if room.can_topic {
+            let text = room.topic.clone();
+            self.dialog = Some(Dialog::Topic { text });
+        } else {
+            self.status = "Tu n'as pas les droits pour changer le sujet de ce salon.".into();
+        }
     }
 
     pub fn members_move(&mut self, delta: isize) {
@@ -870,7 +944,7 @@ impl App {
         self.ui.get(self.room_id()).unwrap_or(&EMPTY)
     }
 
-    fn room_ui_mut(&mut self) -> &mut RoomUi {
+    pub fn room_ui_mut(&mut self) -> &mut RoomUi {
         let id = self.room_id().clone();
         self.ui.entry(id).or_default()
     }
@@ -1100,6 +1174,86 @@ impl App {
     }
 
     /// Avance d'un cran à la fois, en passant par les réponses des fils dépliés.
+    /// Fixe la première réponse affichée de chaque fil déplié (à appeler avant
+    /// chaque affichage). Un long fil s'ouvre sur ses dernières réponses, et au
+    /// moins sur la première non lue ; ce début ne bouge plus ensuite, même
+    /// quand elles deviennent lues, sauf si on remonte au-dessus.
+    pub fn settle_threads(&mut self) {
+        let Some(room) = self.engine.room(self.room_id()) else {
+            return;
+        };
+        let ui = self.room_ui();
+        let mut from = HashMap::new();
+        for message in room.main() {
+            let root = &message.id;
+            let replies = room.thread(root);
+            let composing = matches!(&self.composer, Some(Target::Thread(_, r)) if r == root);
+            if replies.is_empty() || !(self.thread_open(root) || composing) {
+                continue;
+            }
+            let known = ui
+                .thread_from
+                .get(root)
+                .and_then(|id| replies.iter().position(|m| m.id == *id));
+            let start = known.unwrap_or_else(|| {
+                let unread = room.unread_in_thread(root);
+                let start = replies.len().saturating_sub(THREAD_TAIL.max(unread));
+                // Pour une ou deux réponses, autant tout montrer.
+                if start <= 2 { 0 } else { start }
+            });
+            from.insert(root.clone(), (start, replies));
+        }
+        if let (Some(r), Some(selected)) = (self.selected_reply(), room.main().get(ui.selected))
+            && let Some((start, _)) = from.get_mut(&selected.id)
+            && r < *start
+        {
+            *start = (r + 1).saturating_sub(THREAD_STEP);
+        }
+        let from: HashMap<EventId, EventId> = from
+            .into_iter()
+            .map(|(root, (start, replies))| (root, replies[start].id.clone()))
+            .collect();
+        if ui.thread_from != from {
+            self.room_ui_mut().thread_from = from;
+        }
+    }
+
+    /// Clic sur « voir les précédentes » (ou `all` : tout le fil).
+    pub fn show_earlier(&mut self, i: usize, all: bool) {
+        let Some(room) = self.engine.room(self.room_id()) else {
+            return;
+        };
+        let Some(root) = room.main().get(i).map(|m| m.id.clone()) else {
+            return;
+        };
+        let start = self.room_ui().thread_start(room, &root);
+        let start = if all {
+            0
+        } else {
+            start.saturating_sub(THREAD_STEP)
+        };
+        if let Some(first) = room.thread(&root).get(start).map(|m| m.id.clone()) {
+            self.room_ui_mut().thread_from.insert(root, first);
+        }
+    }
+
+    /// `zR` / `zM` : déplie ou replie tous les fils de la conversation.
+    pub fn set_all_threads_open(&mut self, open: bool) {
+        let Some(room) = self.engine.room(self.room_id()) else {
+            return;
+        };
+        let roots: HashSet<EventId> = room
+            .main()
+            .iter()
+            .filter(|m| open && !room.thread(&m.id).is_empty())
+            .map(|m| m.id.clone())
+            .collect();
+        let ui = self.room_ui_mut();
+        ui.expanded = roots;
+        ui.reply = None;
+        ui.follow = true;
+    }
+
     pub fn move_selection(&mut self, delta: isize) {
         let len = self.main_len();
         if len == 0 {
@@ -1120,7 +1274,7 @@ impl App {
             let reply = self.selected_reply();
             let (next, next_reply) = if delta > 0 {
                 match reply {
-                    None if count > 0 => (selected, Some(0)),
+                    None if count > 0 => (selected, Some(self.room_ui().thread_start(room, &root))),
                     Some(r) if r + 1 < count => (selected, Some(r + 1)),
                     _ if pinned || selected + 1 >= len => (selected, reply),
                     _ => (selected + 1, None),
@@ -1407,6 +1561,15 @@ impl App {
                 self.status = "Envoi du fichier…".into();
             }
             Dialog::Risky { source, name } => self.download(source, name, false),
+            Dialog::Topic { text } => {
+                let topic = text.trim().to_owned();
+                if self.engine.room(&room).is_some_and(|r| r.topic != topic) {
+                    self.act(Action::Engine(Command::SetTopic { room, topic }));
+                }
+            }
+            Dialog::Level { user, level } => {
+                self.act(Action::Engine(Command::SetLevel { room, user, level }));
+            }
             Dialog::Delete {
                 target,
                 author,
@@ -1832,6 +1995,7 @@ impl App {
                 self.room_ui_mut().selected = i;
                 self.toggle_thread();
             }
+            Some(LineKind::Earlier(i)) => self.show_earlier(i, false),
             _ => {}
         }
     }
@@ -1909,6 +2073,10 @@ impl App {
             ("Membres…".into(), MenuAction::Members),
         ]
         .into_iter()
+        .chain(
+            room.can_topic
+                .then(|| ("Changer le sujet…".to_owned(), MenuAction::Topic)),
+        )
         .chain((room.video || !room.call.is_empty()).then(|| {
             (
                 "Rejoindre l'appel dans le navigateur".to_owned(),
@@ -1959,6 +2127,9 @@ impl App {
                 .into(),
                 MenuAction::ToggleThread,
             ));
+            if open && self.room_ui().thread_start(room, &target) > 0 {
+                items.push(("Voir tout le fil".into(), MenuAction::WholeThread));
+            }
         }
         if !message.redacted {
             items.push(("Répondre dans le fil".into(), MenuAction::ReplyThread));
@@ -2003,6 +2174,8 @@ impl App {
         };
         match action {
             MenuAction::ToggleThread => self.toggle_thread(),
+            MenuAction::WholeThread => self.show_earlier(self.room_ui().selected, true),
+            MenuAction::Topic => self.start_topic(),
             MenuAction::Resend => self.resend(),
             MenuAction::Discard => self.discard(),
             MenuAction::ReplyThread => self.start_reply(),

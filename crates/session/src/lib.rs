@@ -54,6 +54,7 @@ use matrix_sdk::notification_settings::RoomNotificationMode;
 use matrix_sdk::room::MessagesOptions;
 use matrix_sdk::room::reply::{EnforceThread, Reply};
 use matrix_sdk::ruma::api::client::receipt::create_receipt::v3::ReceiptType as CreateReceiptType;
+use matrix_sdk::ruma::events::StateEventType;
 use matrix_sdk::ruma::events::SyncStateEvent;
 use matrix_sdk::ruma::events::key::verification::request::ToDeviceKeyVerificationRequestEvent;
 use matrix_sdk::ruma::events::reaction::ReactionEventContent;
@@ -65,6 +66,7 @@ use matrix_sdk::ruma::events::room::message::{
     AddMentions, MessageType, Relation, ReplacementMetadata, ReplyWithinThread,
     RoomMessageEventContent,
 };
+use matrix_sdk::ruma::events::room::power_levels::{RoomPowerLevels, UserPowerLevel};
 use matrix_sdk::ruma::events::room::redaction::SyncRoomRedactionEvent;
 use matrix_sdk::ruma::events::space::child::SpaceChildEventContent;
 use matrix_sdk::ruma::events::{
@@ -391,6 +393,36 @@ async fn serve(
                         recovering(Box::new(move |engine| engine.set_notice(&text)));
                     }
                 }
+                Command::LoadMembers { room } => {
+                    let Some(room) = joined(&sender, &room) else {
+                        continue;
+                    };
+                    let apply = Arc::clone(&recovering);
+                    tokio::spawn(async move {
+                        // La synchronisation n'apporte pas tous les membres.
+                        match room.sync_members().await {
+                            Ok(()) => upsert_room(&room, &apply).await,
+                            Err(e) => warn(&apply, format!("Liste des membres incomplète : {e}")),
+                        }
+                    });
+                }
+                Command::SetTopic { room, topic } => {
+                    if let Some(room) = joined(&sender, &room)
+                        && let Err(e) = room.set_room_topic(&topic).await
+                    {
+                        // Remet à l'écran l'état du serveur.
+                        upsert_room(&room, &recovering).await;
+                        warn(&recovering, format!("Sujet non changé : {e}"));
+                    }
+                }
+                Command::SetLevel { room, user, level } => {
+                    if let Some(room) = joined(&sender, &room)
+                        && let Err(e) = set_level(&room, &user, level).await
+                    {
+                        upsert_room(&room, &recovering).await;
+                        warn(&recovering, format!("Droits non changés : {e}"));
+                    }
+                }
                 Command::LoadOlder { room } => {
                     let (client, apply) = (sender.clone(), Arc::clone(&recovering));
                     tokio::spawn(async move { load_older(&client, &room, &apply).await });
@@ -579,10 +611,19 @@ async fn upsert_room(room: &Room, apply: &Apply) {
     if let Some(mxc) = room.avatar_url() {
         fetch_avatar(room.client(), id.0.clone(), mxc, Arc::clone(apply));
     }
-    let moderator = match (room.client().user_id(), room.power_levels().await) {
-        (Some(me), Ok(levels)) => levels.user_can_redact_event_of_other(me),
+    let me = room.client().user_id().map(ToOwned::to_owned);
+    let powers = room.power_levels().await.ok();
+    let may = |check: &dyn Fn(&RoomPowerLevels, &matrix_sdk::ruma::UserId) -> bool| match (
+        &me, &powers,
+    ) {
+        (Some(me), Some(powers)) => check(powers, me),
         _ => false,
     };
+    let moderator = may(&|p, me| p.user_can_redact_event_of_other(me));
+    let can_topic = may(&|p, me| p.user_can_send_state(me, StateEventType::RoomTopic));
+    let can_levels = may(&|p, me| p.user_can_send_state(me, StateEventType::RoomPowerLevels));
+    let default_level = powers.as_ref().map_or(0, |p| i64::from(p.users_default));
+    let mut levels = std::collections::HashMap::new();
     let muted = is_muted(room).await;
     // Salon vidéo (MSC3417, ou l'ancien type d'Element) et appel en cours (MatrixRTC).
     let video = room.is_call()
@@ -598,6 +639,15 @@ async fn upsert_room(room: &Room, apply: &Apply) {
     if let Ok(list) = room.members_no_sync(RoomMemberships::JOIN).await {
         for member in list {
             let user = UserId(member.user_id().to_string());
+            if let Some(powers) = &powers {
+                let level = match powers.for_user(member.user_id()) {
+                    UserPowerLevel::Int(level) => i64::from(level),
+                    _ => i64::MAX,
+                };
+                if level != default_level {
+                    levels.insert(user.clone(), level);
+                }
+            }
             names.push((user.clone(), member.name().to_owned()));
             members.push(user);
         }
@@ -615,9 +665,11 @@ async fn upsert_room(room: &Room, apply: &Apply) {
                 e.add_member(user, &name);
             }
         }
-        e.set_members(&id, members, direct);
+        // Le salon d'abord : sans lui, ses membres seraient ignorés.
         e.upsert_room(id.clone(), &name, &topic);
+        e.set_members(&id, members, direct);
         e.set_moderator(&id, moderator);
+        e.set_rights(&id, levels, default_level, can_topic, can_levels);
         e.set_invite(&id, &name, None);
         e.set_muted(&id, muted);
         e.set_call(&id, video, call);

@@ -179,6 +179,17 @@ pub struct Room {
     /// Membres du salon (vide : inconnus, on se fie aux auteurs des messages).
     #[serde(default)]
     pub members: Vec<UserId>,
+    /// Niveaux de pouvoir des membres, quand ils diffèrent de `default_level`.
+    #[serde(default)]
+    levels: HashMap<UserId, i64>,
+    #[serde(default)]
+    default_level: i64,
+    /// Je peux changer le sujet du salon.
+    #[serde(default)]
+    pub can_topic: bool,
+    /// Je peux changer les droits de membres.
+    #[serde(default)]
+    pub can_levels: bool,
     /// Message direct : la personne avec qui.
     #[serde(default)]
     pub direct: Option<UserId>,
@@ -205,6 +216,10 @@ impl Room {
             invite: None,
             muted: false,
             members: Vec::new(),
+            levels: HashMap::new(),
+            default_level: 0,
+            can_topic: false,
+            can_levels: false,
             direct: None,
             video: false,
             call: Vec::new(),
@@ -215,6 +230,19 @@ impl Room {
 
     /// Messages de la conversation principale, dans l'ordre chronologique.
     /// Un message parent de fil y reste à sa place, quelle que soit l'activité du fil.
+    /// Niveau de pouvoir de cette personne (`i64::MAX` : créateur du salon,
+    /// que personne ne peut rétrograder).
+    pub fn level(&self, user: &UserId) -> i64 {
+        self.levels.get(user).copied().unwrap_or(self.default_level)
+    }
+
+    /// `me` peut-il donner le niveau `level` à `user` ? Comme le serveur : il
+    /// faut dépasser la personne, et ne pas donner plus que ce qu'on a.
+    pub fn may_set_level(&self, me: &UserId, user: &UserId, level: i64) -> bool {
+        let mine = self.level(me);
+        self.can_levels && me != user && mine > self.level(user) && level <= mine
+    }
+
     /// Range dans leur fil les réponses dont le parent est maintenant chargé.
     fn adopt_orphans(&mut self) {
         let mut i = 0;
@@ -496,6 +524,21 @@ pub enum Command {
         name: String,
         open: bool,
     },
+    /// Charger la liste complète des membres et leurs droits.
+    LoadMembers {
+        room: RoomId,
+    },
+    /// Changer le sujet du salon.
+    SetTopic {
+        room: RoomId,
+        topic: String,
+    },
+    /// Changer les droits d'un membre (niveau de pouvoir Matrix).
+    SetLevel {
+        room: RoomId,
+        user: UserId,
+        level: i64,
+    },
     /// Renvoyer un de mes messages en échec.
     Resend {
         room: RoomId,
@@ -762,7 +805,17 @@ impl Engine {
                 Ok(())
             }
             Command::MarkRead { target, up_to } => self.mark_read(target, up_to),
-            Command::Recover { .. } => Ok(()),
+            Command::Recover { .. } | Command::LoadMembers { .. } => Ok(()),
+            Command::SetTopic { room, topic } => {
+                self.room_mut(room)?.topic = topic.clone();
+                self.revision += 1;
+                Ok(())
+            }
+            Command::SetLevel { room, user, level } => {
+                self.room_mut(room)?.levels.insert(user.clone(), *level);
+                self.revision += 1;
+                Ok(())
+            }
             Command::React { room, target, key } => {
                 let me = self.me.clone();
                 let local = EventId(format!("{LOCAL_REACTION}{}", self.next_event));
@@ -1228,6 +1281,29 @@ impl Engine {
             && room.muted != muted
         {
             room.muted = muted;
+            self.revision += 1;
+        }
+    }
+
+    /// Droits dans ce salon : niveaux des membres et ce que je peux changer.
+    pub fn set_rights(
+        &mut self,
+        room: &RoomId,
+        levels: HashMap<UserId, i64>,
+        default_level: i64,
+        can_topic: bool,
+        can_levels: bool,
+    ) {
+        if let Ok(room) = self.room_mut(room)
+            && (room.levels != levels
+                || room.default_level != default_level
+                || room.can_topic != can_topic
+                || room.can_levels != can_levels)
+        {
+            room.levels = levels;
+            room.default_level = default_level;
+            room.can_topic = can_topic;
+            room.can_levels = can_levels;
             self.revision += 1;
         }
     }

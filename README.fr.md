@@ -85,7 +85,8 @@ Le script installe une version optimisée dans `~/.local/bin/matruix`, puis :
 | `e` | espace suivant (filtre de la liste), puis toutes les conversations |
 | `?` | tous les raccourcis |
 | `y` | copier le texte du message choisi |
-| `w` | membres du salon ; Entrée ouvre (ou crée) un message direct |
+| `w` | membres du salon et leurs rôles ; Entrée ouvre (ou crée) un message direct ; `a` `m` `s` en fait un administrateur, un modérateur ou un simple membre, avec confirmation, si tu en as les droits |
+| `t` | changer le sujet du salon (si tu en as les droits) |
 | `C` | rejoindre l’appel du salon (ou entrer dans le salon vidéo) dans le navigateur |
 | `M` | couper ou rétablir les alertes du salon (🔕, réglage partagé avec Element) |
 | `S` | style de conversation suivant : cartes, bulles (les miennes à droite), flux aéré (gardé dans la configuration) |
@@ -108,7 +109,9 @@ Le script installe une version optimisée dans `~/.local/bin/matruix`, puis :
 | `m` | depuis un onglet : revenir à la fenêtre principale |
 | `q` | quitter |
 
-**Raccourcis vim**, en plus des touches habituelles : `j` `k` (monter, descendre), `h` `l` (liste, conversation), `gg` `G` (début, fin), `Ctrl+u` `Ctrl+d` (demi-page), `Ctrl+b` `Ctrl+f` (page), `za` `zo` `zc` (fil), `x` (supprimer), `y` (copier) ; en écrivant, `Ctrl+w` et `Ctrl+u` effacent le mot et la ligne.
+**Raccourcis vim**, en plus des touches habituelles : `j` `k` (monter, descendre), `h` `l` (liste, conversation), `gg` `G` (début, fin), `Ctrl+u` `Ctrl+d` (demi-page), `Ctrl+b` `Ctrl+f` (page), `za` `zo` `zc` (fil), `zR` `zM` (déplier ou replier tous les fils), `x` (supprimer), `y` (copier) ; en écrivant, `Ctrl+w` et `Ctrl+u` effacent le mot et la ligne.
+
+Un long fil s’ouvre sur ses dernières réponses (et toutes les non lues) : clique « voir les réponses précédentes », ou remonte avec `↑`, pour lire le début.
 
 La souris fonctionne aussi : clic pour choisir, clic sur un lien pour l’ouvrir dans le navigateur, molette pour faire défiler, **clic droit** pour le menu de ce qui est dessous. Sur un message : déplier le fil, répondre, citer, réagir, copier, ouvrir le lien ou la pièce jointe, fil dans un onglet, modifier ou supprimer selon les droits. Sur un salon : ouvrir, onglet Rex, membres, couper les alertes, ou répondre à une invitation.
 

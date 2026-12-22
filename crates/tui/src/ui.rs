@@ -686,6 +686,7 @@ fn key_hints(pairs: &[(&str, &str)]) -> Vec<Span<'static>> {
 /// Dessine la fenêtre, puis la saisie de la clé de récupération par-dessus.
 pub fn draw(frame: &mut Frame, app: &mut App) {
     app.geometry.screen = frame.area();
+    app.settle_threads();
     draw_main(frame, app);
     draw_reactions(frame, app);
     draw_dialog(frame, app);
@@ -724,6 +725,8 @@ const HELP: &[(&str, &[(&str, &str)])] = &[
         &[
             ("Entrée Espace  za", "déplier ou replier le fil"),
             ("zo zc", "déplier / replier"),
+            ("zR zM", "déplier / replier tous les fils"),
+            ("t", "changer le sujet du salon (selon tes droits)"),
             ("r", "répondre dans le fil"),
             ("R", "répondre en citant (hors fil)"),
             ("O  Ctrl+O", "fil dans un onglet Rex (sans basculer)"),
@@ -830,6 +833,38 @@ fn draw_dialog(frame: &mut Frame, app: &App) {
                 Style::new().fg(theme::dim()),
             ));
             (" Modifier le message ", lines)
+        }
+        crate::app::Dialog::Topic { text } => {
+            let mut lines: Vec<Line> = wrap(&format!("{text}▏"), text_width)
+                .into_iter()
+                .map(Line::raw)
+                .collect();
+            lines.push(Line::raw(""));
+            lines.push(Line::styled(
+                "Entrée enregistrer (visible de tous) · Échap annuler",
+                Style::new().fg(theme::dim()),
+            ));
+            (" Sujet du salon ", lines)
+        }
+        crate::app::Dialog::Level { user, level } => {
+            let name = app.engine.display_name(user);
+            let mine = app
+                .engine
+                .room(app.room_id())
+                .map_or(0, |r| r.level(app.engine.me()));
+            let mut lines = vec![Line::raw(format!(
+                "Faire de {name} : {} ?",
+                crate::app::role_name(*level)
+            ))];
+            if *level >= mine {
+                lines.push(Line::raw("Tu ne pourras plus lui retirer ces droits."));
+            }
+            lines.push(Line::raw(""));
+            lines.push(Line::styled(
+                "Entrée confirmer · Échap annuler",
+                Style::new().fg(theme::dim()),
+            ));
+            (" Droits d'un membre ", lines)
         }
         crate::app::Dialog::Risky { name, .. } => (
             " Fichier à vérifier ",
@@ -964,6 +999,7 @@ fn draw_members(frame: &mut Frame, app: &App) {
     let Some(pick) = app.members else { return };
     let members = app.room_members();
     let me = app.engine.me();
+    let room = app.engine.room(app.room_id());
     let area = frame.area();
     let height = (members.len() as u16 + 4)
         .min(area.height.saturating_sub(4))
@@ -995,6 +1031,16 @@ fn draw_members(frame: &mut Frame, app: &App) {
                 Style::new().fg(theme::dim()).bg(bg),
             ),
         ];
+        let level = room.map_or(0, |r| r.level(user));
+        if level != 0 {
+            spans.insert(
+                2,
+                Span::styled(
+                    format!("  {}", crate::app::role_name(level)),
+                    Style::new().fg(theme::accent()).bg(bg),
+                ),
+            );
+        }
         if user == me {
             spans.push(Span::styled(
                 "  (moi)",
@@ -1004,7 +1050,11 @@ fn draw_members(frame: &mut Frame, app: &App) {
         lines.push(Line::from(spans));
     }
     lines.push(Line::styled(
-        " ↑↓ choisir · Entrée : message direct · Échap",
+        if room.is_some_and(|r| r.can_levels) {
+            " Entrée : message direct · a admin · m modérateur · s membre"
+        } else {
+            " ↑↓ choisir · Entrée : message direct · Échap"
+        },
         Style::new().fg(theme::dim()),
     ));
     let width = area.width.saturating_sub(4).min(70);
@@ -2263,6 +2313,116 @@ mod tests_rooms {
         assert_eq!(app.room_ui().selected, first);
         app.find_edit(|q| q.push_str("zzzintrouvable"));
         assert!(app.find_matches().is_empty());
+    }
+
+    fn screen(app: &mut App) -> String {
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(120, 60)).unwrap();
+        terminal.draw(|f| super::draw(f, app)).unwrap();
+        terminal.backend().to_string()
+    }
+
+    #[test]
+    fn un_long_fil_s_ouvre_sur_la_fin_et_se_remonte() {
+        let mut app = app();
+        let room = app.room_id().clone();
+        let (me, alice) = (
+            app.engine.me().clone(),
+            engine::UserId("@alice:fictif".into()),
+        );
+        let root = app
+            .engine
+            .receive(&room, me, "Question longue", None)
+            .unwrap();
+        for n in 0..45 {
+            app.engine
+                .receive(
+                    &room,
+                    alice.clone(),
+                    &format!("réponse n{n:02}"),
+                    Some(&root),
+                )
+                .unwrap();
+        }
+        let last = app.engine.room(&room).unwrap().thread(&root)[44].id.clone();
+        app.engine
+            .mark_read(&engine::Target::Thread(room.clone(), root.clone()), &last)
+            .unwrap();
+        app.focus = crate::app::Focus::Timeline;
+        app.select_edge(true);
+        app.set_thread_open(true);
+        let start = |app: &App| {
+            app.room_ui()
+                .thread_start(app.engine.room(&room).unwrap(), &root)
+        };
+        let shown = screen(&mut app);
+        assert!(
+            shown.contains("voir les 35 réponses précédentes"),
+            "{shown}"
+        );
+        assert!(shown.contains("n44") && !shown.contains("n34"), "{shown}");
+        // Une nouvelle réponse s'ajoute sans décaler le début.
+        app.engine
+            .receive(&room, alice.clone(), "réponse n45", Some(&root))
+            .unwrap();
+        screen(&mut app);
+        assert_eq!(start(&app), 35);
+        // ↓ entre dans le fil à la première réponse montrée ; ↑ la dépasse et
+        // montre les précédentes.
+        app.room_ui_mut().reply = None;
+        app.move_selection(1);
+        assert_eq!(app.selected_reply(), Some(35));
+        app.move_selection(-1);
+        screen(&mut app);
+        assert_eq!((app.selected_reply(), start(&app)), (Some(34), 15));
+        let i = app.room_ui().selected;
+        app.show_earlier(i, true);
+        screen(&mut app);
+        assert_eq!(start(&app), 0);
+        // Tout replier oublie la place ; tout déplier repart de la fin.
+        app.set_all_threads_open(false);
+        screen(&mut app);
+        app.set_all_threads_open(true);
+        screen(&mut app);
+        assert!(start(&app) > 30);
+    }
+
+    #[test]
+    fn sujet_et_droits_des_membres() {
+        use crate::app::Dialog;
+        let mut app = app();
+        let a = engine::RoomId("!salon-a:fictif".into());
+        let index = app.rooms.iter().position(|r| *r == a).unwrap();
+        app.select_room(index);
+        app.start_topic();
+        let Some(Dialog::Topic { text }) = &mut app.dialog else {
+            panic!("fenêtre du sujet attendue");
+        };
+        *text = "Nouveau sujet".into();
+        assert!(screen(&mut app).contains("Sujet du salon"));
+        app.dialog_submit();
+        assert_eq!(app.engine.room(&a).unwrap().topic, "Nouveau sujet");
+
+        let bob = engine::UserId("@bob:fictif".into());
+        app.start_members();
+        let pick = app.room_members().iter().position(|u| *u == bob).unwrap();
+        app.members = Some(pick);
+        assert!(screen(&mut app).contains("modérateur"));
+        app.members_level(100);
+        assert!(screen(&mut app).contains("Tu ne pourras plus lui retirer ces droits"));
+        app.dialog_submit();
+        assert_eq!(app.engine.room(&a).unwrap().level(&bob), 100);
+        // Administrateur comme moi : je ne peux plus le rétrograder.
+        app.start_members();
+        app.members = Some(pick);
+        app.members_level(0);
+        assert!(app.dialog.is_none());
+        assert!(app.status.contains("pas les droits"));
+        // Salon où je n'ai aucun droit.
+        app.members = None;
+        app.select_room(1 - index.min(1));
+        app.start_topic();
+        assert!(app.dialog.is_none());
     }
 
     #[test]

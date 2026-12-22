@@ -143,9 +143,31 @@ pub(crate) async fn delete_message(
     }
 }
 
+/// Droits d'un membre ; noté dans le journal de modération.
+pub(crate) async fn set_level(room: &Room, user: &UserId, level: i64) -> Result<(), String> {
+    let id = matrix_sdk::ruma::OwnedUserId::try_from(user.0.as_str()).map_err(|e| e.to_string())?;
+    let value = matrix_sdk::ruma::Int::try_from(level).map_err(|e| e.to_string())?;
+    let result = room.update_power_levels(vec![(&id, value)]).await;
+    log_moderation(&format!(
+        "droits {} salon={} membre={} niveau={level}",
+        if result.is_ok() {
+            "changés"
+        } else {
+            "refusés"
+        },
+        room.room_id(),
+        user.0,
+    ));
+    result.map(|_| ()).map_err(|e| e.to_string())
+}
+
 /// Journal local des actions de modération (horodatées, sans contenu de
 /// message) : `~/Library/Application Support/matrix-terminal-client/moderation.log`.
 pub(crate) fn log_moderation(line: &str) {
+    // Les tests n'écrivent pas dans le vrai journal.
+    if cfg!(test) {
+        return;
+    }
     use std::io::Write;
     use std::os::unix::fs::OpenOptionsExt;
     let Some(home) = std::env::var_os("HOME") else {

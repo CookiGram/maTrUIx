@@ -538,7 +538,10 @@ fn handle_key(app: &mut App, key: KeyEvent) {
         }
         return;
     }
-    if matches!(app.dialog, Some(app::Dialog::Risky { .. })) {
+    if matches!(
+        app.dialog,
+        Some(app::Dialog::Risky { .. } | app::Dialog::Level { .. })
+    ) {
         match key.code {
             KeyCode::Enter => app.dialog_submit(),
             KeyCode::Char('o') => app.open_risky(),
@@ -549,7 +552,8 @@ fn handle_key(app: &mut App, key: KeyEvent) {
     }
     if let Some(dialog) = &mut app.dialog {
         let text = match dialog {
-            app::Dialog::Risky { .. } => return,
+            app::Dialog::Risky { .. } | app::Dialog::Level { .. } => return,
+            app::Dialog::Topic { text } => text,
             app::Dialog::Edit { text, .. } => text,
             app::Dialog::Delete { reason, .. } => reason,
             app::Dialog::Attach { text, .. } => text,
@@ -650,6 +654,9 @@ fn handle_key(app: &mut App, key: KeyEvent) {
             KeyCode::Up | KeyCode::Char('k') => app.members_move(-1),
             KeyCode::Down | KeyCode::Char('j') => app.members_move(1),
             KeyCode::Enter => app.members_open(),
+            KeyCode::Char('a') => app.members_level(100),
+            KeyCode::Char('m') => app.members_level(50),
+            KeyCode::Char('s') => app.members_level(0),
             _ => app.members = None,
         }
         return;
@@ -699,6 +706,8 @@ fn handle_key(app: &mut App, key: KeyEvent) {
             ('z', KeyCode::Char('a')) => app.toggle_thread(),
             ('z', KeyCode::Char('o')) => app.set_thread_open(true),
             ('z', KeyCode::Char('c')) => app.set_thread_open(false),
+            ('z', KeyCode::Char('R')) => app.set_all_threads_open(true),
+            ('z', KeyCode::Char('M')) => app.set_all_threads_open(false),
             _ => {}
         }
         return;
@@ -729,6 +738,7 @@ fn handle_key(app: &mut App, key: KeyEvent) {
         KeyCode::Char('S') => app.next_style(),
         KeyCode::Char('w') if !ctrl => app.start_members(),
         KeyCode::Char('M') if app.live || app.pinned.is_none() => app.toggle_mute(),
+        KeyCode::Char('t') if !ctrl => app.start_topic(),
         KeyCode::Char('C') => app.join_call(),
         KeyCode::Tab => app.toggle_focus(),
         KeyCode::F(5) if !app.live => app.demo_late_reply(),

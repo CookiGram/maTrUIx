@@ -87,7 +87,8 @@ The interface is in French for now.
 | `e` | next space (list filter), then all conversations |
 | `?` | all shortcuts |
 | `y` | copy the selected message's text |
-| `w` | room members; Enter opens (or creates) a direct message |
+| `w` | room members and their roles; Enter opens (or creates) a direct message; `a` `m` `s` makes them an administrator, a moderator or a plain member, with confirmation, if you have the rights |
+| `t` | change the room's topic (if you have the rights) |
 | `C` | join the room's call (or enter the video room) in the browser |
 | `M` | mute or unmute the room's alerts (🔕, setting shared with Element) |
 | `S` | next conversation style: cards, bubbles (mine on the right), airy flow (saved in the configuration) |
@@ -110,7 +111,9 @@ The interface is in French for now.
 | `m` | from a tab: back to the main window |
 | `q` | quit |
 
-**Vim shortcuts**, on top of the usual keys: `j` `k` (down, up), `h` `l` (list, conversation), `gg` `G` (top, bottom), `Ctrl+u` `Ctrl+d` (half page), `Ctrl+b` `Ctrl+f` (page), `za` `zo` `zc` (thread), `x` (delete), `y` (copy); while writing, `Ctrl+w` and `Ctrl+u` delete the word and the line.
+**Vim shortcuts**, on top of the usual keys: `j` `k` (down, up), `h` `l` (list, conversation), `gg` `G` (top, bottom), `Ctrl+u` `Ctrl+d` (half page), `Ctrl+b` `Ctrl+f` (page), `za` `zo` `zc` (thread), `zR` `zM` (unfold or fold all threads), `x` (delete), `y` (copy); while writing, `Ctrl+w` and `Ctrl+u` delete the word and the line.
+
+A long thread opens on its latest replies (and every unread one): click “voir les réponses précédentes” (see earlier replies), or move up with `↑`, to read the beginning.
 
 The mouse works too: click to select, click a link to open it in the browser, wheel to scroll, **right-click** for a menu of what is underneath. On a message: unfold the thread, reply, quote, react, copy, open the link or attachment, thread in a tab, edit or delete depending on your rights. On a room: open, Rex tab, members, mute alerts, or answer an invitation.
 

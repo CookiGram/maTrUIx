@@ -96,6 +96,13 @@ pub fn engine() -> (Engine, EventId) {
         None,
     );
 
+    // Droits fictifs : j'administre le salon A, Bob y est modérateur.
+    let levels = [
+        (engine.me().clone(), 100),
+        (UserId("@bob:fictif".into()), 50),
+    ];
+    engine.set_rights(&a, levels.into(), 0, true, true);
+
     // Tout ce qui précède est lu, sauf les deux derniers messages principaux.
     let ra = Target::Room(a.clone());
     let main: Vec<EventId> = engine

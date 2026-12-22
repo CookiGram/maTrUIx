@@ -380,3 +380,83 @@ async fn les_messages_manques_reviennent_a_leur_place() {
         .await;
     assert_eq!(s.bodies(), ["un", "deux", "trois", "quatre", "cinq"]);
 }
+
+#[tokio::test]
+async fn sujet_refuse_puis_droits_changes() {
+    // Je suis administrateur de ce salon (niveau 100), Alice simple membre.
+    let mut first = json!({"next_batch": "s1", "rooms": {"join": {}}});
+    let state = |kind: &str, key: &str, content: Value| {
+        json!({
+            "type": kind, "event_id": format!("$etat-{kind}-{}", key.len()),
+            "sender": "@example:localhost", "state_key": key,
+            "origin_server_ts": 1, "content": content,
+        })
+    };
+    first["rooms"]["join"][ROOM] = json!({
+        "state": {"events": [
+            state("m.room.create", "", json!({"room_version": "10", "creator": "@example:localhost"})),
+            state("m.room.member", "@example:localhost", json!({"membership": "join"})),
+            state("m.room.member", "@alice:exemple.org", json!({"membership": "join"})),
+            state("m.room.topic", "", json!({"topic": "ancien"})),
+            state("m.room.power_levels", "", json!({"users": {"@example:localhost": 100}})),
+        ]},
+        "timeline": {"events": [text("$un", "@alice:exemple.org", "un", 100)], "limited": false},
+    });
+    let server = MatrixMockServer::new().await;
+    route(&server, "GET", "/sync$", vec![ok(first)], quiet()).await;
+    route(
+        &server,
+        "PUT",
+        "/state/m.room.topic",
+        vec![],
+        refused(403, "M_FORBIDDEN"),
+    )
+    .await;
+    let bodies: Arc<Mutex<Vec<Value>>> = Default::default();
+    let kept = Arc::clone(&bodies);
+    Mock::given(method("PUT"))
+        .and(path_regex("/state/m.room.power_levels"))
+        .respond_with(move |r: &Request| {
+            kept.lock().unwrap().push(r.body_json().unwrap());
+            ok(json!({"event_id": "$droits"}))
+        })
+        .mount(server.server())
+        .await;
+    let s = Session::open(&server).await;
+    let me = UserId("@example:localhost".into());
+    let alice = UserId("@alice:exemple.org".into());
+    s.until("droits connus", |e| {
+        e.room(&room())
+            .is_some_and(|r| r.can_topic && r.may_set_level(&me, &alice, 50))
+    })
+    .await;
+    // Les membres sont connus dès la première apparition du salon.
+    assert_eq!(
+        s.engine
+            .lock()
+            .unwrap()
+            .room(&room())
+            .unwrap()
+            .members
+            .len(),
+        2
+    );
+    s.act(Command::SetTopic {
+        room: room(),
+        topic: "nouveau".into(),
+    });
+    s.until("ancien sujet rétabli", |e| {
+        e.notice().contains("Sujet non changé") && e.room(&room()).unwrap().topic == "ancien"
+    })
+    .await;
+    s.act(Command::SetLevel {
+        room: room(),
+        user: alice.clone(),
+        level: 50,
+    });
+    s.until("droits envoyés", |_| !bodies.lock().unwrap().is_empty())
+        .await;
+    let sent = bodies.lock().unwrap()[0].clone();
+    assert_eq!(sent["users"]["@alice:exemple.org"], 50);
+    assert_eq!(sent["users"]["@example:localhost"], 100);
+}
