@@ -1574,10 +1574,17 @@ fn draw_main(frame: &mut Frame, app: &mut App) {
             .right_aligned(),
         );
     }
-    let typing = app.engine.typing_label(&room.id, false);
+    let mut typing = app.engine.typing_label(&room.id, false);
     if !typing.is_empty() {
-        // Place gardée pour « N nouveaux messages ».
-        let max = usize::from(timeline_area.width).saturating_sub(30).max(12);
+        // Place gardée pour « N nouveaux messages » s'il est affiché ; prénoms
+        // seulement si la fenêtre est étroite.
+        let kept = if new_below > 0 { 32 } else { 6 };
+        let max = usize::from(timeline_area.width)
+            .saturating_sub(kept)
+            .max(12);
+        if typing.chars().count() > max {
+            typing = app.engine.typing_label(&room.id, true);
+        }
         block = block.title_bottom(Line::styled(
             format!(" ✎ {} ", truncate(&typing, max)),
             Style::new().fg(theme::accent()),
@@ -2478,6 +2485,16 @@ mod tests_rooms {
         let both = vec![user("alice"), user("bob")];
         app.engine.set_typing(&a, both);
         assert!(screen(&mut app).contains("Alice Martin et Bob Durand écrivent…"));
+        // Fenêtre étroite : prénom entier plutôt que nom coupé.
+        app.engine.set_typing(&a, vec![user("chloe")]);
+        let mut narrow =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 24)).unwrap();
+        narrow.draw(|f| super::draw(f, &mut app)).unwrap();
+        let shown = narrow.backend().to_string();
+        assert!(
+            shown.contains("✎ Chloé écrit…") || shown.contains("✎ Chloé Petit écrit…"),
+            "{shown}"
+        );
         // Son message arrive : elle n'écrit plus.
         app.engine.receive(&a, user("bob"), "voilà", None).unwrap();
         app.engine.set_typing(&a, vec![]);
