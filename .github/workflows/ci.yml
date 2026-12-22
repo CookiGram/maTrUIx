@@ -9,6 +9,11 @@ on:
 permissions:
   contents: read
 
+# Un envoi plus récent annule la vérification du précédent sur la même branche.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   check:
     runs-on: macos-latest
