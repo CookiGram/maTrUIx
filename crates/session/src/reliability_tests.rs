@@ -545,3 +545,56 @@ async fn qui_ecrit_s_affiche_puis_s_efface() {
     s.until("effacé par la coupure", |e| who(e) == Some(vec![]))
         .await;
 }
+
+#[tokio::test]
+async fn je_signale_que_j_ecris_puis_que_j_ai_fini() {
+    let server = MatrixMockServer::new().await;
+    let first = vec![sync(
+        "s1",
+        false,
+        vec![text("$un", "@alice:exemple.org", "un", 100)],
+    )];
+    route(&server, "GET", "/sync$", first, quiet()).await;
+    let told: Arc<Mutex<Vec<bool>>> = Default::default();
+    let kept = Arc::clone(&told);
+    Mock::given(method("PUT"))
+        .and(path_regex("/typing/@example:localhost$|/typing/%40example"))
+        .respond_with(move |r: &Request| {
+            let body: Value = r.body_json().unwrap();
+            kept.lock().unwrap().push(body["typing"] == true);
+            ok(json!({}))
+        })
+        .mount(server.server())
+        .await;
+    let s = Session::open(&server).await;
+    s.until("salon chargé", |e| {
+        e.room(&room()).is_some() && !e.loading()
+    })
+    .await;
+    let draft = |text: &str| Command::SetDraft {
+        target: Target::Room(room()),
+        text: text.into(),
+    };
+    s.act(draft("b"));
+    s.until("signalé", |_| *told.lock().unwrap() == [true])
+        .await;
+    // Les frappes suivantes ne sollicitent pas le serveur.
+    s.act(draft("bo"));
+    s.act(draft("bon"));
+    // Champ vidé : terminé.
+    s.act(draft(""));
+    s.until("terminé", |_| *told.lock().unwrap() == [true, false])
+        .await;
+    // Envoi : terminé aussi, sans attendre les 4 s.
+    s.act(draft("bonjour"));
+    s.until("signalé de nouveau", |_| told.lock().unwrap().len() == 3)
+        .await;
+    s.act(Command::Send {
+        target: Target::Room(room()),
+        body: "bonjour".into(),
+    });
+    s.until("terminé par l'envoi", |_| {
+        *told.lock().unwrap() == [true, false, true, false]
+    })
+    .await;
+}

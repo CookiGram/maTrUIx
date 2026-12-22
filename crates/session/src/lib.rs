@@ -268,6 +268,8 @@ async fn serve(
             pace,
         ));
     }
+    let (typing, typing_jobs) = mpsc::unbounded_channel::<(RoomId, bool)>();
+    tokio::spawn(tell_typing(client.clone(), typing_jobs));
     let sender = client.clone();
     let recovering = Arc::clone(&apply);
     tokio::spawn(async move {
@@ -277,6 +279,13 @@ async fn serve(
             match command {
                 Command::Send { .. } | Command::SendReply { .. } | Command::SendFile { .. } => {
                     let Some(local) = local else { continue };
+                    if let Command::Send { target, .. } | Command::SendFile { target, .. } =
+                        &command
+                    {
+                        let _ = typing.send((target.room().clone(), false));
+                    } else if let Command::SendReply { room, .. } = &command {
+                        let _ = typing.send((room.clone(), false));
+                    }
                     let queue = match &command {
                         Command::SendFile { .. } => &files,
                         Command::Send { target, .. } => {
@@ -301,6 +310,7 @@ async fn serve(
                 }
                 Command::SetDraft { target, text } => {
                     ledger.draft_changed(&target);
+                    let _ = typing.send((target.room().clone(), !text.trim().is_empty()));
                     save_draft(&sender, &target, &text).await;
                 }
                 Command::Download { source, name, open } => {

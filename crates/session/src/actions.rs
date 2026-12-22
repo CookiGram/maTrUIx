@@ -143,6 +143,27 @@ pub(crate) async fn delete_message(
     }
 }
 
+/// Dit aux autres que j'écris, ou que j'ai fini. Le signal s'éteint seul au bout
+/// de 4 s sans frappe ; le SDK n'en envoie pas plus d'un toutes les 3 s.
+/// Sans importance : un échec est ignoré, et seul le dernier état compte.
+pub(crate) async fn tell_typing(
+    client: Client,
+    mut jobs: tokio::sync::mpsc::UnboundedReceiver<(RoomId, bool)>,
+) {
+    while let Some((room, typing)) = jobs.recv().await {
+        let mut latest = std::collections::HashMap::from([(room, typing)]);
+        while let Ok((room, typing)) = jobs.try_recv() {
+            latest.insert(room, typing);
+        }
+        for (room, typing) in latest {
+            if let Some(room) = joined(&client, &room) {
+                let limit = std::time::Duration::from_secs(5);
+                let _ = tokio::time::timeout(limit, room.typing_notice(typing)).await;
+            }
+        }
+    }
+}
+
 /// Droits d'un membre ; noté dans le journal de modération.
 pub(crate) async fn set_level(room: &Room, user: &UserId, level: i64) -> Result<(), String> {
     let id = matrix_sdk::ruma::OwnedUserId::try_from(user.0.as_str()).map_err(|e| e.to_string())?;
