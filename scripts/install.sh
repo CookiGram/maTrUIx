@@ -101,7 +101,12 @@ cat > "$PLIST" <<PLIST
 </plist>
 PLIST
 launchctl bootout "$DOMAIN/$LABEL" 2>/dev/null || true
-launchctl bootstrap "$DOMAIN" "$PLIST"
+# L'arrêt n'est pas immédiat : relancer trop tôt échoue (« Input/output error »).
+for _ in {1..50}; do
+  launchctl print "$DOMAIN/$LABEL" >/dev/null 2>&1 || break
+  sleep 0.2
+done
+launchctl bootstrap "$DOMAIN" "$PLIST" || { sleep 2; launchctl bootstrap "$DOMAIN" "$PLIST"; }
 
 echo "4/4 Règle de confiance de Rex…"
 if [[ -f $REX_INIT ]] && grep -q 'target/debug/matruix' "$REX_INIT"; then
