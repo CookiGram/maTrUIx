@@ -54,7 +54,6 @@ use matrix_sdk::notification_settings::RoomNotificationMode;
 use matrix_sdk::room::MessagesOptions;
 use matrix_sdk::room::reply::{EnforceThread, Reply};
 use matrix_sdk::ruma::api::client::receipt::create_receipt::v3::ReceiptType as CreateReceiptType;
-use matrix_sdk::ruma::events::StateEventType;
 use matrix_sdk::ruma::events::SyncStateEvent;
 use matrix_sdk::ruma::events::key::verification::request::ToDeviceKeyVerificationRequestEvent;
 use matrix_sdk::ruma::events::reaction::ReactionEventContent;
@@ -69,6 +68,7 @@ use matrix_sdk::ruma::events::room::message::{
 use matrix_sdk::ruma::events::room::power_levels::{RoomPowerLevels, UserPowerLevel};
 use matrix_sdk::ruma::events::room::redaction::SyncRoomRedactionEvent;
 use matrix_sdk::ruma::events::space::child::SpaceChildEventContent;
+use matrix_sdk::ruma::events::{AnySyncEphemeralRoomEvent, StateEventType};
 use matrix_sdk::ruma::events::{
     AnySyncMessageLikeEvent, AnySyncTimelineEvent, Mentions, SyncMessageLikeEvent,
 };
@@ -512,7 +512,10 @@ async fn serve(
             Err(e) if fault(&e) == Fault::Rejected => return Err(End::Rejected),
             Err(_) => {
                 offline = true;
-                apply(Box::new(|e| e.set_notice(OFFLINE)));
+                apply(Box::new(|e| {
+                    e.clear_typing();
+                    e.set_notice(OFFLINE);
+                }));
                 pause(&mut wait).await;
             }
         }
@@ -557,6 +560,14 @@ async fn receive(
         }
         catch_up(&room, &update, apply, pace);
         // Accusés de lecture (les miens, posés depuis un autre client).
+        for event in &update.ephemeral {
+            if let Ok(AnySyncEphemeralRoomEvent::Typing(typing)) = event.deserialize() {
+                let id = RoomId(room_id.to_string());
+                let users = typing.content.user_ids.iter();
+                let users = users.map(|u| UserId(u.to_string())).collect();
+                apply(Box::new(move |e| e.set_typing(&id, users)));
+            }
+        }
         if !update.ephemeral.is_empty() {
             apply(room_receipts(&room, false).await);
         }

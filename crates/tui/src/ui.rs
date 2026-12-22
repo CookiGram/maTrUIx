@@ -620,13 +620,20 @@ fn draw_rooms(frame: &mut Frame, app: &App, area: Rect) -> Rect {
             Some(inviter) => format!("{inviter} t'invite"),
             None => preview,
         };
+        // Quelqu'un écrit : à la place de l'aperçu, sans rien décaler.
+        let typing = app.engine.typing_label(&summary.id, true);
+        let (preview, tint) = if typing.is_empty() {
+            (preview, theme::dim())
+        } else {
+            (typing, theme::accent())
+        };
         let preview = pad_to(
             &truncate(&preview, width.saturating_sub(6)),
             width.saturating_sub(6),
         );
         let second = Line::from(vec![
             Span::styled("      ", Style::new().bg(bg)),
-            Span::styled(preview, Style::new().fg(theme::dim()).bg(bg)),
+            Span::styled(preview, Style::new().fg(tint).bg(bg)),
         ]);
         frame.render_widget(
             Paragraph::new(vec![Line::from(first), second]),
@@ -1567,6 +1574,15 @@ fn draw_main(frame: &mut Frame, app: &mut App) {
             .right_aligned(),
         );
     }
+    let typing = app.engine.typing_label(&room.id, false);
+    if !typing.is_empty() {
+        // Place gardée pour « N nouveaux messages ».
+        let max = usize::from(timeline_area.width).saturating_sub(30).max(12);
+        block = block.title_bottom(Line::styled(
+            format!(" ✎ {} ", truncate(&typing, max)),
+            Style::new().fg(theme::accent()),
+        ));
+    }
     if new_below > 0 {
         block = block.title_bottom(
             Line::styled(
@@ -2444,6 +2460,28 @@ mod tests_rooms {
         app.animate();
         assert!(app.player.is_none());
         let _ = std::fs::remove_file(file);
+    }
+
+    #[test]
+    fn qui_ecrit_dans_la_liste_et_sous_la_conversation() {
+        let user = |name: &str| engine::UserId(format!("@{name}:fictif"));
+        let mut app = app();
+        let a = engine::RoomId("!salon-a:fictif".into());
+        let index = app.rooms.iter().position(|r| *r == a).unwrap();
+        app.select_room(index);
+        let me = app.engine.me().clone();
+        app.engine.set_typing(&a, vec![user("alice"), me]);
+        let shown = screen(&mut app);
+        assert!(shown.contains("✎ Alice Martin écrit…"), "{shown}");
+        // Prénom seul dans la liste des salons.
+        assert!(shown.contains(" Alice écrit…"), "{shown}");
+        let both = vec![user("alice"), user("bob")];
+        app.engine.set_typing(&a, both);
+        assert!(screen(&mut app).contains("Alice Martin et Bob Durand écrivent…"));
+        // Son message arrive : elle n'écrit plus.
+        app.engine.receive(&a, user("bob"), "voilà", None).unwrap();
+        app.engine.set_typing(&a, vec![]);
+        assert!(!screen(&mut app).contains("✎"));
     }
 
     #[test]

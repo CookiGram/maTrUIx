@@ -96,6 +96,9 @@ pub fn engine() -> (Engine, EventId) {
         None,
     );
 
+    // Chloé est toujours en train d'écrire dans le salon A.
+    engine.set_typing(&a, vec![UserId("@chloe:fictif".into())]);
+
     // Droits fictifs : j'administre le salon A, Bob y est modérateur.
     let levels = [
         (engine.me().clone(), 100),

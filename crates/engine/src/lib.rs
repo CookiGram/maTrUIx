@@ -212,6 +212,9 @@ pub struct Room {
     /// Participants de l'appel en cours (MatrixRTC) ; vide : pas d'appel.
     #[serde(default)]
     pub call: Vec<UserId>,
+    /// Personnes en train d'écrire (sans moi). Matrix ne dit pas dans quel fil.
+    #[serde(default)]
+    pub typing: Vec<UserId>,
 }
 
 impl Room {
@@ -225,6 +228,7 @@ impl Room {
             threads: HashMap::new(),
             read_main: 0,
             read_threads: HashMap::new(),
+            typing: Vec::new(),
             history_complete: false,
             invite: None,
             muted: false,
@@ -1308,6 +1312,46 @@ impl Engine {
         }
     }
 
+    /// Qui écrit en ce moment dans ce salon (remplace la liste précédente).
+    pub fn set_typing(&mut self, room: &RoomId, mut typing: Vec<UserId>) {
+        let me = self.me.clone();
+        typing.retain(|user| *user != me);
+        if let Ok(room) = self.room_mut(room)
+            && room.typing != typing
+        {
+            room.typing = typing;
+            self.revision += 1;
+        }
+    }
+
+    /// Connexion perdue : on ne sait plus qui écrit.
+    pub fn clear_typing(&mut self) {
+        for room in &mut self.rooms {
+            if !room.typing.is_empty() {
+                room.typing.clear();
+                self.revision += 1;
+            }
+        }
+    }
+
+    /// « Alice écrit… », vide si personne n'écrit. `short` : prénoms seulement.
+    pub fn typing_label(&self, room: &RoomId, short: bool) -> String {
+        let Some(room) = self.room(room) else {
+            return String::new();
+        };
+        let name = |user: &UserId| {
+            let name = self.display_name(user);
+            let first = name.split_whitespace().next().unwrap_or(name);
+            if short { first } else { name }.to_owned()
+        };
+        match room.typing.as_slice() {
+            [] => String::new(),
+            [a] => format!("{} écrit…", name(a)),
+            [a, b] => format!("{} et {} écrivent…", name(a), name(b)),
+            many => format!("{} personnes écrivent…", many.len()),
+        }
+    }
+
     pub fn set_muted(&mut self, room: &RoomId, muted: bool) {
         if let Ok(room) = self.room_mut(room)
             && room.muted != muted
@@ -1389,6 +1433,8 @@ impl Engine {
             event.orphan_of = thread_root.cloned();
         }
         let mine = event.sender == me;
+        // Son message est là : elle n'est plus en train de l'écrire.
+        room.typing.retain(|user| *user != event.sender);
         room.activity = room.activity.max(event.stamp);
         room.recent = seq;
         {

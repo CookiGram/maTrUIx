@@ -508,3 +508,40 @@ async fn l_original_d_un_gif_est_telecharge_a_la_demande() {
     assert_eq!(std::fs::read(&path).unwrap(), b"GIF89a...");
     let _ = std::fs::remove_file(path);
 }
+
+#[tokio::test]
+async fn qui_ecrit_s_affiche_puis_s_efface() {
+    let alice = "@alice:exemple.org";
+    let typing = |next: &str, events: Vec<Value>, users: Value| {
+        let mut body = json!({"next_batch": next, "rooms": {"join": {}}});
+        body["rooms"]["join"][ROOM] = json!({
+            "timeline": {"events": events, "limited": false},
+            "ephemeral": {"events": [{"type": "m.typing", "content": {"user_ids": users}}]},
+        });
+        ok(body).set_delay(Duration::from_millis(150))
+    };
+    let server = MatrixMockServer::new().await;
+    let all = vec![
+        sync("s1", false, vec![text("$un", alice, "un", 100)]),
+        sync("s2", false, vec![]),
+        // Moi aussi, depuis un autre client : je ne me vois pas écrire.
+        typing("s3", vec![], json!([alice, "@example:localhost"])),
+        typing("s4", vec![text("$deux", alice, "deux", 200)], json!([])),
+        typing("s5", vec![], json!([alice])),
+        // Coupure : on ne sait plus qui écrit.
+        ResponseTemplate::new(502).set_delay(Duration::from_millis(150)),
+    ];
+    route(&server, "GET", "/sync$", all, quiet()).await;
+    let s = Session::open(&server).await;
+    let who = |e: &Engine| e.room(&room()).map(|r| r.typing.clone());
+    let writing = Some(vec![UserId(alice.into())]);
+    s.until("Alice écrit", |e| who(e) == writing).await;
+    s.until("message reçu, elle n'écrit plus", |e| {
+        e.room(&room()).unwrap().main().len() == 2 && who(e) == Some(vec![])
+    })
+    .await;
+    s.until("Alice écrit de nouveau", |e| who(e) == writing)
+        .await;
+    s.until("effacé par la coupure", |e| who(e) == Some(vec![]))
+        .await;
+}
