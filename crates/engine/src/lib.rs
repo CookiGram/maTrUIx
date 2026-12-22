@@ -30,6 +30,10 @@ pub struct Message {
     /// Refusé par le serveur : à renvoyer ou à abandonner.
     #[serde(default)]
     pub failed: bool,
+    /// Réponse d'un fil dont le message parent n'est pas chargé : affichée dans
+    /// la conversation, elle rejoint son fil quand le parent arrive.
+    #[serde(default)]
+    pub orphan_of: Option<EventId>,
     /// Date d'envoi en secondes depuis 1970 (0 : inconnue, données fictives).
     #[serde(default)]
     pub stamp: u64,
@@ -75,6 +79,20 @@ impl AttachmentKind {
             _ => Self::File,
         }
     }
+}
+
+/// Types de fichiers qui s'ouvrent sans risque d'exécuter quoi que ce soit.
+const SAFE_TO_OPEN: &[&str] = &[
+    "png", "jpg", "jpeg", "gif", "webp", "heic", "mp4", "m4v", "mov", "webm", "mp3", "m4a", "ogg",
+    "oga", "wav", "pdf", "txt", "md", "log", "csv", "json", "docx", "xlsx", "pptx", "odt", "ods",
+    "odp",
+];
+
+/// Ce fichier reçu peut-il être ouvert sans demander ? Tout type inconnu (ou
+/// sans extension) demande confirmation.
+pub fn safe_to_open(name: &str) -> bool {
+    name.rsplit_once('.')
+        .is_some_and(|(_, ext)| SAFE_TO_OPEN.contains(&ext.to_lowercase().as_str()))
 }
 
 impl Attachment {
@@ -197,6 +215,37 @@ impl Room {
 
     /// Messages de la conversation principale, dans l'ordre chronologique.
     /// Un message parent de fil y reste à sa place, quelle que soit l'activité du fil.
+    /// Range dans leur fil les réponses dont le parent est maintenant chargé.
+    fn adopt_orphans(&mut self) {
+        let mut i = 0;
+        while i < self.main.len() {
+            let root = self.main[i]
+                .orphan_of
+                .clone()
+                .filter(|r| self.main_index(r).is_some());
+            let Some(root) = root else {
+                i += 1;
+                continue;
+            };
+            let mut reply = self.main.remove(i);
+            reply.orphan_of = None;
+            let read = i < self.read_main;
+            if read {
+                self.read_main -= 1;
+            }
+            let replies = self.threads.entry(root.clone()).or_default();
+            let at = replies
+                .iter()
+                .position(|m| m.stamp > reply.stamp)
+                .unwrap_or(replies.len());
+            replies.insert(at, reply);
+            let seen = self.read_threads.entry(root).or_default();
+            if read && at <= *seen {
+                *seen += 1;
+            }
+        }
+    }
+
     /// Identifiants de tous les messages chargés, fils compris.
     pub fn message_ids(&self) -> std::collections::HashSet<EventId> {
         self.main
@@ -441,10 +490,11 @@ pub enum Command {
         target: Target,
         path: String,
     },
-    /// Enregistrer une pièce jointe dans Téléchargements et l'ouvrir.
+    /// Enregistrer une pièce jointe dans Téléchargements, et l'ouvrir si `open`.
     Download {
         source: String,
         name: String,
+        open: bool,
     },
     /// Renvoyer un de mes messages en échec.
     Resend {
@@ -518,6 +568,9 @@ pub struct Engine {
     /// État de la liaison avec le serveur, à afficher (vide : tout va bien).
     #[serde(default)]
     notice: String,
+    /// Le moteur vient de démarrer : les salons ne sont pas encore chargés.
+    #[serde(default)]
+    loading: bool,
     #[serde(default)]
     encryption: Encryption,
     #[serde(default)]
@@ -544,6 +597,7 @@ impl Engine {
             avatars: HashMap::new(),
             activity_seq: 0,
             notice: String::new(),
+            loading: false,
             encryption: Encryption::Unknown,
             verify: None,
             spaces: Vec::new(),
@@ -589,7 +643,7 @@ impl Engine {
     /// Le serveur a accepté l'envoi `local` : il porte désormais `id`.
     pub fn confirm_sent(&mut self, room: &RoomId, local: &EventId, id: &EventId) {
         let Ok(r) = self.room_mut(room) else { return };
-        if r.find(id).is_some() {
+        if local != id && r.find(id).is_some() {
             // La synchronisation l'a déjà apporté.
             if !r.remove(local) {
                 return;
@@ -649,11 +703,12 @@ impl Engine {
             .find_map(|id| room.main_index(id))
             .unwrap_or(room.main.len());
         let mut added = 0;
-        for (message, root) in missing {
+        for (mut message, root) in missing {
             if room.find(&message.id).is_some() {
                 continue;
             }
             added += 1;
+            message.orphan_of = root.clone().filter(|r| room.main_index(r).is_none());
             match root.filter(|r| room.main_index(r).is_some()) {
                 Some(root) => {
                     let replies = room.threads.entry(root.clone()).or_default();
@@ -677,6 +732,7 @@ impl Engine {
                 }
             }
         }
+        room.adopt_orphans();
         if added > 0 {
             self.revision += 1;
         }
@@ -808,6 +864,17 @@ impl Engine {
 
     /// État de la liaison avec le serveur (« Synchronisation… », erreur) ;
     /// vide quand tout va bien.
+    pub fn loading(&self) -> bool {
+        self.loading
+    }
+
+    pub fn set_loading(&mut self, loading: bool) {
+        if self.loading != loading {
+            self.loading = loading;
+            self.revision += 1;
+        }
+    }
+
     pub fn notice(&self) -> &str {
         &self.notice
     }
@@ -953,6 +1020,7 @@ impl Engine {
             minute: self.minute,
             pending: false,
             failed: false,
+            orphan_of: None,
             stamp: now_secs(),
             edited: false,
             redacted: false,
@@ -1082,7 +1150,7 @@ impl Engine {
         };
         let mut main = Vec::new();
         let mut replies: Vec<(EventId, Message)> = Vec::new();
-        for (message, root) in older {
+        for (mut message, root) in older {
             if room.find(&message.id).is_some() || main.iter().any(|m: &Message| m.id == message.id)
             {
                 continue;
@@ -1094,7 +1162,10 @@ impl Engine {
                 {
                     replies.push((root, message));
                 }
-                _ => main.push(message),
+                root => {
+                    message.orphan_of = root;
+                    main.push(message);
+                }
             }
         }
         let added = main.len() + replies.len();
@@ -1112,6 +1183,7 @@ impl Engine {
             batch.extend(existing);
             room.threads.insert(root, batch);
         }
+        room.adopt_orphans();
         let changed = added > 0 || room.history_complete != complete;
         room.history_complete = complete;
         if changed {
@@ -1176,7 +1248,7 @@ impl Engine {
     pub fn receive_event(
         &mut self,
         room: &RoomId,
-        event: Message,
+        mut event: Message,
         thread_root: Option<&EventId>,
     ) -> Result<(), EngineError> {
         let me = self.me.clone();
@@ -1205,6 +1277,9 @@ impl Engine {
             return Ok(());
         }
         let root = thread_root.filter(|r| room.main_index(r).is_some());
+        if root.is_none() {
+            event.orphan_of = thread_root.cloned();
+        }
         let mine = event.sender == me;
         room.activity = room.activity.max(event.stamp);
         room.recent = seq;
@@ -1236,6 +1311,7 @@ impl Engine {
                 if mine {
                     room.read_main = room.main.len();
                 }
+                room.adopt_orphans();
             }
             Some(r) => {
                 let replies = room.threads.entry(r.clone()).or_default();
@@ -1580,6 +1656,7 @@ mod tests {
             minute: 600,
             pending: false,
             failed: false,
+            orphan_of: None,
             stamp: 0,
             edited: false,
             redacted: false,
@@ -1652,6 +1729,7 @@ mod tests {
             minute: 0,
             pending: false,
             failed: false,
+            orphan_of: None,
             stamp: 0,
             edited: false,
             redacted: false,
@@ -1722,6 +1800,7 @@ mod tests {
             minute: 0,
             pending: false,
             failed: false,
+            orphan_of: None,
             stamp: 0,
             edited: false,
             redacted: false,
@@ -1765,5 +1844,66 @@ mod tests {
         assert!(rooms.contains(&id("!a")) && rooms.contains(&id("!b")));
         assert_eq!(rooms.len(), 2);
         assert_eq!(e.spaces()[0].name, "Projet");
+    }
+
+    #[test]
+    fn une_reponse_sans_parent_rejoint_son_fil_quand_il_arrive() {
+        let (mut e, _) = demo::engine();
+        let room = RoomId("!orphelins:fictif".into());
+        e.upsert_room(room.clone(), "Orphelins", "");
+        let message = |id: &str, stamp: u64| {
+            let mut m = e_message(id);
+            m.stamp = stamp;
+            m
+        };
+        let root = EventId("$parent".into());
+        e.receive_event(&room, message("$avant", 10), None).unwrap();
+        e.receive_event(&room, message("$rep", 30), Some(&root))
+            .unwrap();
+        let r = e.room(&room).unwrap();
+        assert_eq!(r.main().len(), 2);
+        assert_eq!(r.main()[1].orphan_of.as_ref(), Some(&root));
+        e.prepend_history(&room, vec![(message("$parent", 5), None)], true);
+        let r = e.room(&room).unwrap();
+        let ids: Vec<_> = r.main().iter().map(|m| m.id.0.as_str()).collect();
+        assert_eq!(ids, ["$parent", "$avant"]);
+        assert_eq!(r.thread(&root).len(), 1);
+        assert!(r.thread(&root)[0].orphan_of.is_none());
+    }
+
+    fn e_message(id: &str) -> Message {
+        Message {
+            id: EventId(id.into()),
+            sender: UserId("@alice:exemple.org".into()),
+            body: id.into(),
+            minute: 0,
+            pending: false,
+            failed: false,
+            orphan_of: None,
+            stamp: 0,
+            edited: false,
+            redacted: false,
+            mention: false,
+            reactions: Vec::new(),
+            reply_to: None,
+            attachment: None,
+        }
+    }
+
+    #[test]
+    fn seuls_les_types_connus_s_ouvrent_sans_demander() {
+        for name in ["photo.PNG", "contrat.pdf", "notes.md"] {
+            assert!(safe_to_open(name), "{name}");
+        }
+        for name in [
+            "facture.pdf.command",
+            "a.terminal",
+            "page.html",
+            "x.dmg",
+            "sans-extension",
+            "a.docm",
+        ] {
+            assert!(!safe_to_open(name), "{name}");
+        }
     }
 }

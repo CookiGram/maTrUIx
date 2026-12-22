@@ -241,7 +241,10 @@ pub fn start(
             }
             Err(End::Broken(e)) => format!("Session impossible à ouvrir : {e}"),
         };
-        notify(Box::new(move |engine| engine.set_notice(&text)));
+        notify(Box::new(move |engine| {
+            engine.set_loading(false);
+            engine.set_notice(&text);
+        }));
     });
     move |command: &Command, local: Option<&EventId>| {
         let _ = tx.send((command.clone(), local.cloned()));
@@ -255,6 +258,9 @@ async fn run(
     outbox: mpsc::UnboundedReceiver<Order>,
 ) -> Result<(), End> {
     apply(Box::new(|e| e.set_notice("Connexion au serveur…")));
+    if let Ok(dir) = cache_subdir("previews") {
+        purge_previews(&dir, Duration::from_secs(PREVIEW_DAYS * 24 * 3600));
+    }
     let passphrase = read_secret("store")?;
     let session = load_session()?;
     let client = Client::builder()
@@ -348,6 +354,7 @@ async fn serve(
         .map(|r| r.room_id().to_owned())
         .collect();
     load_all(&client, &apply, &HashSet::new()).await;
+    apply(Box::new(|e| e.set_loading(false)));
     // Envois des fenêtres vers le serveur ; clé de récupération du chiffrement.
     // Messages et fichiers ont chacun leur file : un gros fichier ne retarde pas
     // les messages, et une coupure ne bloque ni l'une ni les autres commandes.
@@ -398,9 +405,12 @@ async fn serve(
                     ledger.draft_changed(&target);
                     save_draft(&sender, &target, &text).await;
                 }
-                Command::Download { source, name } => {
-                    let text = match download(&sender, &source, &name).await {
-                        Ok(saved) => format!("Enregistré dans Téléchargements : {saved}"),
+                Command::Download { source, name, open } => {
+                    let text = match download(&sender, &source, &name, open).await {
+                        Ok((saved, true)) => format!("Enregistré dans Téléchargements : {saved}"),
+                        Ok((saved, false)) => {
+                            format!("Enregistré dans Téléchargements, sans l'ouvrir : {saved}")
+                        }
                         Err(e) => format!("Téléchargement impossible : {e}"),
                     };
                     recovering(Box::new(move |engine| engine.set_notice(&text)));
@@ -1769,6 +1779,7 @@ fn sender_id(user: &UserId) -> matrix_sdk::ruma::OwnedUserId {
 }
 
 /// Ce qu'un événement de la conversation change.
+#[allow(clippy::large_enum_variant)] // valeur de passage, surtout des messages
 enum Decoded {
     Message(Message, Option<EventId>),
     Edit {
@@ -1885,6 +1896,7 @@ fn decode(event: &TimelineEvent, me: &Me) -> Option<Decoded> {
             minute,
             pending: false,
             failed: false,
+            orphan_of: None,
             stamp,
             edited: false,
             redacted,
@@ -2087,7 +2099,12 @@ async fn send_file(
 }
 
 /// Télécharge une pièce jointe dans ~/Downloads (sans écraser) et l'ouvre.
-async fn download(client: &Client, source: &str, name: &str) -> Result<String, String> {
+async fn download(
+    client: &Client,
+    source: &str,
+    name: &str,
+    open: bool,
+) -> Result<(String, bool), String> {
     let source: MediaSource = serde_json::from_str(source).map_err(|e| e.to_string())?;
     let request = MediaRequestParameters {
         source,
@@ -2119,14 +2136,66 @@ async fn download(client: &Client, source: &str, name: &str) -> Result<String, S
     tokio::fs::write(&path, &bytes)
         .await
         .map_err(|e| e.to_string())?;
-    let _ = std::process::Command::new("/usr/bin/open")
-        .arg(&path)
-        .spawn();
-    Ok(path
-        .file_name()
-        .unwrap_or_default()
-        .to_string_lossy()
-        .into_owned())
+    // Marque « venu d'Internet » : macOS contrôle le fichier avant de le lancer.
+    // Sans elle, on n'ouvre rien.
+    let open = quarantine(&path).is_ok() && open;
+    if open {
+        let _ = std::process::Command::new("/usr/bin/open")
+            .arg(&path)
+            .spawn();
+    }
+    let saved = path.file_name().unwrap_or_default().to_string_lossy();
+    Ok((saved.into_owned(), open))
+}
+
+/// Pose la quarantaine de macOS, comme un navigateur sur un téléchargement.
+fn quarantine(path: &std::path::Path) -> std::io::Result<()> {
+    use std::os::unix::ffi::OsStrExt;
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let value = format!("0083;{stamp:x};maTrUIx;");
+    let path = std::ffi::CString::new(path.as_os_str().as_bytes())?;
+    // SAFETY : chaînes C terminées, et longueur exacte de `value`.
+    let status = unsafe {
+        libc::setxattr(
+            path.as_ptr(),
+            c"com.apple.quarantine".as_ptr(),
+            value.as_ptr().cast(),
+            value.len(),
+            0,
+            0,
+        )
+    };
+    if status == 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error())
+    }
+}
+
+/// Durée de vie des aperçus d'images (gardés déchiffrés sur ce Mac).
+const PREVIEW_DAYS: u64 = 30;
+
+/// Efface les aperçus de plus de [`PREVIEW_DAYS`] jours ; ils sont
+/// retéléchargés si on les revoit.
+fn purge_previews(dir: &std::path::Path, older_than: Duration) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let old = entry
+            .metadata()
+            .ok()
+            .filter(|m| m.is_file())
+            .and_then(|m| m.modified().ok())
+            .and_then(|t| t.elapsed().ok())
+            .is_some_and(|age| age > older_than);
+        if old {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
 }
 
 /// Me mentionne-t-on ? Mentions explicites (Matrix 1.7) d'abord, sinon mon
@@ -2195,6 +2264,10 @@ fn load_session() -> Result<OAuthSession, String> {
 /// Retire le compte du fichier de configuration : la fenêtre suivante
 /// affichera l'écran de connexion.
 fn forget_account() {
+    // Aperçus d'images de ce compte (déchiffrés) : plus rien à garder.
+    if let Ok(dir) = cache_subdir("previews") {
+        purge_previews(&dir, Duration::ZERO);
+    }
     if let Ok(path) = config::path()
         && let Ok(Some(mut config)) = config::load(&path)
     {
@@ -2269,6 +2342,26 @@ fn random_secret() -> Result<String, String> {
 
 #[cfg(test)]
 mod reply_tests {
+    #[test]
+    fn quarantaine_posee_et_apercus_purges() {
+        let dir = std::env::temp_dir().join(format!("session-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("reçu.command");
+        std::fs::write(&file, "x").unwrap();
+        super::quarantine(&file).unwrap();
+        let read = std::process::Command::new("/usr/bin/xattr")
+            .args(["-p", "com.apple.quarantine"])
+            .arg(&file)
+            .output()
+            .unwrap();
+        assert!(String::from_utf8_lossy(&read.stdout).starts_with("0083;"));
+        super::purge_previews(&dir, std::time::Duration::from_secs(60));
+        assert!(file.exists());
+        super::purge_previews(&dir, std::time::Duration::ZERO);
+        assert!(!file.exists());
+        let _ = std::fs::remove_dir(&dir);
+    }
+
     #[test]
     fn citation_de_repli_retiree() {
         let body = "> <@alice:exemple.org> Question ?\n> suite\n\nRéponse\nsur deux lignes";

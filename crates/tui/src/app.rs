@@ -5,7 +5,7 @@
 use std::collections::{HashMap, HashSet};
 
 use engine::{Command, Engine, EventId, RoomId, Target};
-use link::{Action, Client, Host, Update};
+use link::{Action, Client, Host, Incoming, Update};
 use ratatui::layout::Rect;
 
 use crate::avatars::Avatars;
@@ -227,6 +227,8 @@ pub enum Dialog {
         author: engine::UserId,
         reason: String,
     },
+    /// Fichier reçu d'un type qui pourrait exécuter quelque chose.
+    Risky { source: String, name: String },
 }
 
 /// Relire ou réécrire le brouillon avec le modèle embarqué de macOS.
@@ -250,6 +252,9 @@ pub enum Assist {
 /// Lance le traitement hors du fil de l'interface ; le résultat revient par
 /// `App::assist_done`.
 pub type AssistSpawn = Box<dyn Fn(polish::Kind, String)>;
+
+/// Action faite pendant un redémarrage du moteur.
+const AWAY: &str = "Le moteur redémarre : ce sera transmis à son retour.";
 
 pub struct App {
     /// Copie locale de l'état du moteur (remplacée à chaque mise à jour).
@@ -378,8 +383,8 @@ impl App {
         }
         match &mut self.backend {
             Backend::Shared(client) => {
-                if let Err(e) = client.send(action) {
-                    self.status = format!("Moteur partagé injoignable : {e}");
+                if !client.send(action) {
+                    self.status = AWAY.into();
                 }
             }
             Backend::Local(host) => {
@@ -394,6 +399,17 @@ impl App {
     /// État reçu du moteur partagé. Il n'est adopté qu'une fois toutes nos
     /// requêtes prises en compte, pour ne pas revenir sur une frappe récente.
     /// Renvoie vrai s'il faut redessiner.
+    pub fn incoming(&mut self, incoming: Incoming) -> bool {
+        let notice = match incoming {
+            Incoming::Update(update) => return self.receive(*update),
+            Incoming::Lost => "Le moteur redémarre : reconnexion…",
+            Incoming::Outdated => "maTrUIx a été mis à jour : quitte (q) et relance cette fenêtre.",
+        };
+        // Copie locale : remplacée par l'état du moteur à son retour.
+        self.engine.set_notice(notice);
+        true
+    }
+
     pub fn receive(&mut self, update: Update) -> bool {
         let Backend::Shared(client) = &self.backend else {
             return false;
@@ -403,6 +419,9 @@ impl App {
         }
         // Rien n'est réécrit à l'écran si l'image ne change pas (ratatui ne
         // réécrit que les cellules modifiées).
+        if self.status == AWAY {
+            self.status.clear();
+        }
         self.engine = update.engine;
         self.sync_rooms();
         self.follow_history();
@@ -1324,13 +1343,25 @@ impl App {
             Some(a) if !self.live => {
                 self.status = format!("Maquette : {} n'existe pas vraiment.", a.name);
             }
-            Some(a) => {
-                self.status = format!("Téléchargement de {}…", a.name);
-                self.act(Action::Engine(Command::Download {
+            Some(a) if !engine::safe_to_open(&a.name) => {
+                self.dialog = Some(Dialog::Risky {
                     source: a.source,
                     name: a.name,
-                }));
+                });
             }
+            Some(a) => self.download(a.source, a.name, true),
+        }
+    }
+
+    fn download(&mut self, source: String, name: String, open: bool) {
+        self.status = format!("Téléchargement de {name}…");
+        self.act(Action::Engine(Command::Download { source, name, open }));
+    }
+
+    /// `o` dans l'avertissement : enregistrer et ouvrir quand même.
+    pub fn open_risky(&mut self) {
+        if let Some(Dialog::Risky { source, name }) = self.dialog.take() {
+            self.download(source, name, true);
         }
     }
 
@@ -1373,8 +1404,9 @@ impl App {
                     return;
                 }
                 self.act(Action::Engine(Command::SendFile { target, path }));
-                self.status = "Fichier envoyé.".into();
+                self.status = "Envoi du fichier…".into();
             }
+            Dialog::Risky { source, name } => self.download(source, name, false),
             Dialog::Delete {
                 target,
                 author,
@@ -1540,6 +1572,15 @@ impl App {
 
     pub fn start_reply(&mut self) {
         let Some(id) = self.selected_id() else { return };
+        if self
+            .engine
+            .room(self.room_id())
+            .and_then(|r| r.find(&id))
+            .is_some_and(|m| m.orphan_of.is_some())
+        {
+            self.status = "Ce message fait partie d'un fil plus ancien : remonte dans l'historique pour y répondre.".into();
+            return;
+        }
         let room = self.room_id().clone();
         let ui = self.room_ui_mut();
         ui.expanded.insert(id.clone());

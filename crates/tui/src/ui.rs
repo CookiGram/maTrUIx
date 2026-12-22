@@ -831,6 +831,20 @@ fn draw_dialog(frame: &mut Frame, app: &App) {
             ));
             (" Modifier le message ", lines)
         }
+        crate::app::Dialog::Risky { name, .. } => (
+            " Fichier à vérifier ",
+            vec![
+                Line::raw(name.clone()),
+                Line::raw(""),
+                Line::raw("Ce type de fichier peut lancer un programme sur ton Mac."),
+                Line::raw("Ne l'ouvre que si tu fais confiance à la personne qui l'envoie."),
+                Line::raw(""),
+                Line::styled(
+                    "Entrée enregistrer sans ouvrir · o ouvrir quand même · Échap annuler",
+                    Style::new().fg(theme::dim()),
+                ),
+            ],
+        ),
         crate::app::Dialog::Attach { text, .. } => (
             " Joindre un fichier ",
             vec![
@@ -2088,6 +2102,7 @@ mod tests_rooms {
             minute: 0,
             pending: false,
             failed: false,
+            orphan_of: None,
             stamp: 1_000_000 + n as u64,
             edited: false,
             redacted: false,

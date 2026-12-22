@@ -37,9 +37,30 @@ use app::{App, Backend, Focus};
 /// Ce qui réveille la boucle : une touche ou la souris, ou un nouvel état du moteur.
 enum Wake {
     Term(Event),
-    Engine(Box<link::Update>),
+    Engine(link::Incoming),
     /// Réponse du modèle embarqué (Relire / Réécrire).
     Assist(Result<String, String>),
+}
+
+/// Demande à macOS de lancer le moteur résident (scripts/install.sh). Faux s'il
+/// n'est pas installé, ou si ce programme n'est pas la version installée.
+fn start_resident() -> bool {
+    let installed =
+        std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".local/bin/matruix"));
+    if std::env::var_os("MX_ENGINE_SOCKET").is_some() || std::env::current_exe().ok() != installed {
+        return false;
+    }
+    // SAFETY : simple lecture de l'identifiant de l'utilisateur.
+    let uid = unsafe { libc::getuid() };
+    std::process::Command::new("/bin/launchctl")
+        .args([
+            "kickstart",
+            &format!("gui/{uid}/io.github.cookigram.matruix.engine"),
+        ])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -52,10 +73,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     // Chemin de la socket du mode réel (script d'installation, launchd).
     if args.first().map(String::as_str) == Some("--live-socket") {
-        println!(
-            "{}",
-            link::socket_path().with_file_name("live.sock").display()
-        );
+        println!("{}", link::live_socket_path().display());
         return Ok(());
     }
     // Clic sur une alerte : ouvrir la cible dans un onglet Rex et l'afficher.
@@ -79,6 +97,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         // Moteur résident (launchd) : seulement pour un compte connecté.
         let resident = args.iter().any(|a| a == "--resident");
         if resident && account.is_none() {
+            return Ok(());
+        }
+        // Lancé par une fenêtre alors que le moteur de l'ouverture de session
+        // est installé : c'est à lui de démarrer (il reste actif sans fenêtre).
+        if !resident && account.is_some() && start_resident() {
             return Ok(());
         }
         link::serve_with(&path, resident, move |feed| match account {
@@ -174,7 +197,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Compte connecté : moteur relié au serveur (socket à part de la maquette).
     let live = settings.as_ref().is_some_and(|c| c.account.is_some());
     let socket = if live {
-        link::socket_path().with_file_name("live.sock")
+        link::live_socket_path()
     } else {
         link::socket_path()
     };
@@ -194,9 +217,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "--engine-server".to_owned(),
         socket.to_string_lossy().into_owned(),
     ];
-    let connected = link::Client::connect(&socket, &start, wake_tx.clone(), |u| {
-        Wake::Engine(Box::new(u))
-    });
+    let connected = link::Client::connect(&socket, &start, wake_tx.clone(), Wake::Engine);
     let (engine, backend, warning) = match connected {
         Ok((client, engine)) => (engine, Backend::Shared(client), None),
         Err(e) => {
@@ -415,8 +436,8 @@ fn run(
         }
         let event = match wake.recv() {
             Ok(Wake::Term(event)) => event,
-            Ok(Wake::Engine(update)) => {
-                app.receive(*update);
+            Ok(Wake::Engine(incoming)) => {
+                app.incoming(incoming);
                 continue;
             }
             Ok(Wake::Assist(result)) => {
@@ -517,8 +538,18 @@ fn handle_key(app: &mut App, key: KeyEvent) {
         }
         return;
     }
+    if matches!(app.dialog, Some(app::Dialog::Risky { .. })) {
+        match key.code {
+            KeyCode::Enter => app.dialog_submit(),
+            KeyCode::Char('o') => app.open_risky(),
+            KeyCode::Esc => app.dialog = None,
+            _ => {}
+        }
+        return;
+    }
     if let Some(dialog) = &mut app.dialog {
         let text = match dialog {
+            app::Dialog::Risky { .. } => return,
             app::Dialog::Edit { text, .. } => text,
             app::Dialog::Delete { reason, .. } => reason,
             app::Dialog::Attach { text, .. } => text,

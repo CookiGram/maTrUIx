@@ -88,6 +88,7 @@ pub fn build(app: &App, room: &Room, ui: &RoomUi, width: usize) -> Timeline {
         // Un message refusé garde son en-tête : c'est là que l'échec s'affiche.
         let continuation = Some(i) != first_unread
             && !message.failed
+            && message.orphan_of.is_none()
             && previous.is_some_and(|p| {
                 p.sender == message.sender
                     && message.minute.saturating_sub(p.minute) <= 5
@@ -365,6 +366,12 @@ fn header(
             .bg(bg)
             .add_modifier(Modifier::BOLD),
     )];
+    if message.orphan_of.is_some() {
+        spans.push(Span::styled(
+            "  ↳ dans un fil plus ancien",
+            Style::new().fg(theme::dim()).bg(bg),
+        ));
+    }
     if message.mention {
         spans.push(Span::styled(
             "  @ te mentionne",
